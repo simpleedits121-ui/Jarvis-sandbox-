@@ -12,8 +12,17 @@ android {
         applicationId = "com.jarvis.sandbox"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.6.0"
+        versionCode = 6
+        versionName = "0.6.1"
+    }
+
+    // Keep CI/debug builds installable beside the user's existing JARVIS app.
+    // This avoids destructive uninstall steps while the debug signing key changes per runner.
+    buildTypes {
+        getByName("debug") {
+            applicationIdSuffix = ".spatial"
+            versionNameSuffix = "-spatial"
+        }
     }
 
     compileOptions {
