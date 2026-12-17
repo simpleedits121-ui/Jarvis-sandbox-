@@ -64,6 +64,30 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
     var panels by remember { mutableStateOf(emptyList<FloatingPanel>()) }
     var windowNotice by remember { mutableStateOf("") }
     val moduleStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    val density = LocalDensity.current
+    var wallpaperYaw by remember { mutableFloatStateOf(0f) }
+    var wallpaperPitch by remember { mutableFloatStateOf(0f) }
+    var moduleMenuExpanded by remember { mutableStateOf(false) }
+
+    fun openModule(module: String) {
+        if (panels.size >= 6) {
+            windowNotice = "Six-window limit reached. Close a window first."
+            return
+        }
+        val id = nextId++
+        panels = panels + FloatingPanel(
+            id = id,
+            title = module.uppercase(),
+            subtitle = "ON-DEMAND APPLICATION",
+            kind = "module",
+            x = 12f,
+            y = 18f,
+            moduleName = module
+        )
+        focused = id
+        windowNotice = ""
+    }
+
     fun updatePanel(id: Int, transform: (FloatingPanel) -> FloatingPanel) {
         panels = panels.map { if (it.id == id) transform(it) else it }
     }
