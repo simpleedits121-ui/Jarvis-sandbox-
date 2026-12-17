@@ -2,6 +2,7 @@ package com.jarvis.sandbox
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -16,6 +17,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -35,6 +40,7 @@ private val ShellGlass = Color(0xD9141D2A)
 fun SpatialOSScreen(onExit: () -> Unit = {}, onOpenModule: (String) -> Unit = {}) {
     var mode by remember { mutableStateOf(SpatialMode.TOUCH) }
     var launcherVisible by remember { mutableStateOf(true) }
+    var launcherOffset by remember { mutableStateOf(Offset.Zero) }
 
     Box(Modifier.fillMaxSize().background(Color(0xFF05080E))) {
         Crossfade(targetState = mode, label = "spatial-mode") { activeMode ->
@@ -51,6 +57,8 @@ fun SpatialOSScreen(onExit: () -> Unit = {}, onOpenModule: (String) -> Unit = {}
         if (launcherVisible) {
             Surface(
                 modifier = Modifier.align(Alignment.TopCenter)
+                    .offset { IntOffset(launcherOffset.x.roundToInt(), launcherOffset.y.roundToInt()) }
+                    .pointerInput(Unit) { detectDragGestures { change, drag -> change.consume(); launcherOffset = Offset(launcherOffset.x + drag.x, launcherOffset.y + drag.y) } }
                     .statusBarsPadding()
                     .padding(top = 6.dp, start = 12.dp, end = 12.dp)
                     .border(1.dp, Color.White.copy(alpha = 0.13f), RoundedCornerShape(24.dp)),
