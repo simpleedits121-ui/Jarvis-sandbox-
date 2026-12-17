@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -19,6 +20,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
@@ -52,7 +55,7 @@ private data class FloatingPanel(
  * not room-anchored AR or a headset environment.
  */
 @Composable
-fun TouchSpatialWorkspace() {
+fun TouchSpatialWorkspace(wallpaperMode: Boolean = false) {
     var nextId by remember { mutableIntStateOf(4) }
     var focused by remember { mutableIntStateOf(1) }
     var panels by remember {
@@ -65,6 +68,7 @@ fun TouchSpatialWorkspace() {
         )
     }
     val density = LocalDensity.current
+    var wallpaperYaw by remember { mutableFloatStateOf(0f) }
 
     fun updatePanel(id: Int, transform: (FloatingPanel) -> FloatingPanel) {
         panels = panels.map { if (it.id == id) transform(it) else it }
@@ -74,7 +78,22 @@ fun TouchSpatialWorkspace() {
         Modifier.fillMaxSize()
             .background(SpatialBg)
     ) {
-        Canvas(Modifier.fillMaxSize()) {
+        Canvas(Modifier.fillMaxSize().pointerInput(wallpaperMode) {
+            if (wallpaperMode) detectDragGestures { change, drag ->
+                change.consume()
+                wallpaperYaw = (wallpaperYaw + drag.x * 0.22f) % 360f
+            }
+        }) {
+            if (wallpaperMode) {
+                drawRect(Brush.verticalGradient(listOf(Color(0xFF07182A), Color(0xFF102D45), Color(0xFF050B17))))
+                rotate(wallpaperYaw, pivot = center) {
+                    drawCircle(Color(0xFF39C8FF).copy(alpha = 0.11f), radius = size.minDimension * 0.58f, center = center.copy(x = center.x + size.width * 0.30f))
+                    drawCircle(Color(0xFF7C65D8).copy(alpha = 0.10f), radius = size.minDimension * 0.40f, center = center.copy(x = center.x - size.width * 0.32f, y = center.y - size.height * 0.12f))
+                    drawCircle(Color(0xFF67DFFF).copy(alpha = 0.22f), radius = 2.dp.toPx(), center = center.copy(x = size.width * 0.18f, y = size.height * 0.22f))
+                }
+            } else {
+                drawRect(SpatialBg)
+            }
             val step = 34.dp.toPx()
             var x = 0f
             while (x < size.width) {
@@ -96,7 +115,7 @@ fun TouchSpatialWorkspace() {
             ) {
                 Column(Modifier.weight(1f)) {
                     Text("JARVIS SPATIAL OS", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Black, letterSpacing = 1.3.sp)
-                    Text("TOUCHSPATIAL • EXPERIMENTAL DESKTOP", color = SpatialAccent, fontSize = 9.sp, letterSpacing = 1.sp)
+                    Text(if (wallpaperMode) "BATTERY SAVER • CAMERA OFF • MANUAL BACKGROUND ROTATION" else "TOUCHSPATIAL • EXPERIMENTAL DESKTOP", color = SpatialAccent, fontSize = 9.sp, letterSpacing = 0.5.sp)
                 }
                 IconButton(onClick = {
                     panels = panels.map { it.copy(x = 16f, y = when (it.id) { 1 -> 18f; 2 -> 225f; else -> 430f }, scale = 1f, rotation = 0f, minimized = false) }
@@ -231,7 +250,7 @@ fun TouchSpatialWorkspace() {
             Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.CenterFocusStrong, null, tint = SpatialAccent, modifier = Modifier.size(13.dp))
                 Spacer(Modifier.width(5.dp))
-                Text("2.5D TOUCH MODE", color = SpatialMuted, fontSize = 8.sp)
+                Text(if (wallpaperMode) "WALLPAPER MODE • SWIPE EMPTY SPACE TO ROTATE" else "2.5D TOUCH MODE", color = SpatialMuted, fontSize = 8.sp)
             }
         }
     }
