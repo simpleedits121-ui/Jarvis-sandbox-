@@ -1,10 +1,14 @@
 package com.jarvis.sandbox
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -51,6 +55,22 @@ class MainActivity : ComponentActivity() {
 fun SandboxApp(workspace: File) {
     val context = LocalContext.current
     var page by remember { mutableStateOf("Home") }
+    DisposableEffect(page) {
+        val window = (context as Activity).window
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        if (page == "Spatial OS") {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            WindowCompat.setDecorFitsSystemWindows(window, true)
+        }
+        onDispose {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            WindowCompat.setDecorFitsSystemWindows(window, true)
+        }
+    }
     var refresh by remember { mutableIntStateOf(0) }
     var selectedFile by remember { mutableStateOf<File?>(null) }
     var output by remember { mutableStateOf("JARVIS SANDBOX runtime ready. Type 'help' to see supported commands.") }
@@ -102,49 +122,53 @@ fun SandboxApp(workspace: File) {
         Scaffold(
             containerColor = Bg,
             topBar = {
-                TopAppBar(
-                    title = {
-                        Column {
-                            Text("JARVIS SANDBOX", fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
-                            Text("LOCAL WORKSPACE  •  SWARM v0.4", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+                if (page != "Spatial OS") {
+                    TopAppBar(
+                        title = {
+                            Column {
+                                Text("JARVIS SANDBOX", fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                                Text("LOCAL WORKSPACE  •  SWARM v0.4", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = Bg),
+                        actions = {
+                            IconButton(onClick = { page = "Spatial OS" }) { Icon(Icons.Default.ViewInAr, "Open Spatial OS", tint = Accent) }
+                            Icon(Icons.Default.Shield, null, tint = Accent, modifier = Modifier.padding(end = 12.dp))
                         }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Bg),
-                    actions = {
-                        IconButton(onClick = { page = "Spatial OS" }) { Icon(Icons.Default.ViewInAr, "Open Spatial OS", tint = Accent) }
-                        Icon(Icons.Default.Shield, null, tint = Accent, modifier = Modifier.padding(end = 12.dp))
-                    }
-                )
+                    )
+                }
             },
             bottomBar = {
-                NavigationBar(containerColor = Panel) {
-                    listOf("Home", "Files", "Terminal", "Agent", "Swarm", "Spatial", "Bridge", "3D Lab").forEach { item ->
-                        NavigationBarItem(
-                            selected = page == item,
-                            onClick = { page = item },
-                            icon = {
-                                Icon(when(item) {
-                                    "Home" -> Icons.Default.Dashboard
-                                    "Files" -> Icons.Default.Folder
-                                    "Terminal" -> Icons.Default.Terminal
-                                    "Agent" -> Icons.Default.Psychology
-                                    "Bridge" -> Icons.Default.ViewInAr
-                                    "Swarm" -> Icons.Default.Groups
-                                    "Spatial" -> Icons.Default.ViewInAr
-                                    else -> Icons.Default.Polymer
-                                }, contentDescription = item)
-                            },
-                            label = { Text(item) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Accent, selectedTextColor = Accent,
-                                indicatorColor = Color(0xFF20364B), unselectedTextColor = Muted
+                if (page != "Spatial OS") {
+                    NavigationBar(containerColor = Panel) {
+                        listOf("Home", "Files", "Terminal", "Agent", "Swarm", "Spatial", "Bridge", "3D Lab").forEach { item ->
+                            NavigationBarItem(
+                                selected = page == item,
+                                onClick = { page = item },
+                                icon = {
+                                    Icon(when(item) {
+                                        "Home" -> Icons.Default.Dashboard
+                                        "Files" -> Icons.Default.Folder
+                                        "Terminal" -> Icons.Default.Terminal
+                                        "Agent" -> Icons.Default.Psychology
+                                        "Bridge" -> Icons.Default.ViewInAr
+                                        "Swarm" -> Icons.Default.Groups
+                                        "Spatial" -> Icons.Default.ViewInAr
+                                        else -> Icons.Default.Polymer
+                                    }, contentDescription = item)
+                                },
+                                label = { Text(item) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = Accent, selectedTextColor = Accent,
+                                    indicatorColor = Color(0xFF20364B), unselectedTextColor = Muted
+                                )
                             )
-                        )
+                        }
                     }
                 }
-            }
+            },
         ) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
+            Box(if (page == "Spatial OS") Modifier.fillMaxSize() else Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
                 when(page) {
                     "Home" -> HomeScreen(workspace, onNavigate = { page = it })
                     "Files" -> FilesScreen(workspace, refresh, onImport = {
@@ -163,7 +187,7 @@ fun SandboxApp(workspace: File) {
                     "Agent" -> AgentScreen(workerUrl = workerUrl, workerToken = workerToken)
                     "Swarm" -> SwarmDashboard(workerUrl = workerUrl, workerToken = workerToken)
                     "Spatial" -> SpatialForgeScreen(workerUrl = workerUrl, workerToken = workerToken)
-                    "Spatial OS" -> SpatialOSScreen()
+                    "Spatial OS" -> SpatialOSScreen(onExit = { page = "Home" })
                     "Bridge" -> BridgeScreen(onImport = { importLauncher.launch(arrayOf("*/*")) })
                     "3D Lab" -> ThreeDLabScreen(
                         workerUrl = workerUrl,
