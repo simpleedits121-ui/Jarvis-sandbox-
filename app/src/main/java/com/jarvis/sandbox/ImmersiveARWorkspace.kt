@@ -166,16 +166,30 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, holographicMode: Boolean = false) {
                                     val x = index.x().coerceIn(0f, 1f)
                                     val y = index.y().coerceIn(0f, 1f)
                                     val isPinching = hypot(index.x() - thumb.x(), index.y() - thumb.y()) < 0.055f
+                                    val secondHand = allHands.getOrNull(1)
+                                    val secondHandPinching = secondHand != null && secondHand.size > 8 &&
+                                        hypot(
+                                            secondHand[8].x() - secondHand[4].x(),
+                                            secondHand[8].y() - secondHand[4].y()
+                                        ) < 0.055f
+                                    val isTwoHandScaling = isPinching && secondHandPinching
                                     val wasPinching = lastPinch.getAndSet(isPinching)
                                     val currentPoint = Offset(x, y)
-                                    val previousPoint = if (isPinching) lastPinchPoint.getAndSet(currentPoint) else lastPinchPoint.getAndSet(null)
-                                    val twoHandSpan = if (allHands.size >= 2) {
-                                        val a = allHands[0][0]
-                                        val b = allHands[1][0]
-                                        hypot(a.x() - b.x(), a.y() - b.y())
+                                    val previousPoint = if (isPinching && !isTwoHandScaling) {
+                                        lastPinchPoint.getAndSet(currentPoint)
+                                    } else {
+                                        lastPinchPoint.getAndSet(null)
+                                    }
+                                    val twoHandSpan = if (isTwoHandScaling && secondHand != null) {
+                                        val firstWrist = allHands[0][0]
+                                        val secondWrist = secondHand[0]
+                                        hypot(
+                                            firstWrist.x() - secondWrist.x(),
+                                            firstWrist.y() - secondWrist.y()
+                                        )
                                     } else null
                                     mainHandler.post {
-                                        if (isPinching && wasPinching && previousPoint != null) {
+                                        if (isPinching && !isTwoHandScaling && wasPinching && previousPoint != null) {
                                             val dx = (currentPoint.x - previousPoint.x) * 1.8f
                                             val dy = (previousPoint.y - currentPoint.y) * 1.5f
                                             commandPosition = Offset(
@@ -183,7 +197,7 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, holographicMode: Boolean = false) {
                                                 (commandPosition.y + dy).coerceIn(0.75f, 2.15f)
                                             )
                                         }
-                                        if (twoHandSpan != null && isPinching) {
+                                        if (twoHandSpan != null) {
                                             val previousSpan = lastTwoHandSpan.getAndSet(twoHandSpan)
                                             if (previousSpan != null && previousSpan > 0.01f) {
                                                 commandScale = (commandScale * (twoHandSpan / previousSpan)).coerceIn(0.65f, 1.5f)
@@ -193,8 +207,12 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, holographicMode: Boolean = false) {
                                         }
                                         handPoint = currentPoint
                                         pinchActive = isPinching
-                                        handStatus = if (isPinching) "PINCH • select / activate" else "Hand detected • point with index finger"
-                                        if (isPinching && !wasPinching) {
+                                        handStatus = when {
+                                            isTwoHandScaling -> "TWO-HAND PINCH • resize"
+                                            isPinching -> "PINCH • move / select"
+                                            else -> "Hand detected • point with index finger"
+                                        }
+                                        if (isPinching && !isTwoHandScaling && !wasPinching) {
                                             selectedModule = when {
                                                 x < 0.34f -> 0
                                                 x < 0.67f -> 1
