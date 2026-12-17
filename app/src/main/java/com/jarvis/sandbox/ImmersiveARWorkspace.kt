@@ -1,0 +1,337 @@
+package com.jarvis.sandbox
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import com.google.ar.core.Anchor
+import com.google.ar.core.Config
+import com.google.ar.core.Plane
+import com.google.ar.core.TrackingState
+import com.google.mediapipe.framework.image.MediaImageBuilder
+import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions
+import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.Handshake
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
+import io.github.sceneview.math.Position
+import io.github.sceneview.math.Rotation
+import io.github.sceneview.rememberViewNodeManager
+import io.github.sceneview.ar.ARSceneView
+import io.github.sceneview.ar.node.AnchorNode
+import io.github.sceneview.node.ViewNode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.channels.FileChannel
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.hypot
+
+private val ArPanel = Color(0xE8172638)
+private val ArAccent = Color(0xFF67DFFF)
+private val ArMuted = Color(0xFFB0C1D3)
+private val HandModelUrl = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
+
+/**
+ * ARCore-powered camera passthrough workspace.
+ * ARCore supplies six-degree-of-freedom camera tracking, plane detection and optional depth.
+ * Hand landmarks are inferred locally by MediaPipe after a one-time model download.
+ */
+@Composable
+fun ImmersiveARWorkspace(onExit: () -> Unit) {
+    val context = LocalContext.current
+    val windowManager = rememberViewNodeManager()
+    var roomAnchor by remember { mutableStateOf<Anchor?>(null) }
+    var arStatus by remember { mutableStateOf("Starting ARCore • scan a flat surface") }
+    var trackingStatus by remember { mutableStateOf("Waiting for camera tracking") }
+    var handStatus by remember { mutableStateOf("Preparing offline hand model…") }
+    var handPoint by remember { mutableStateOf<Offset?>(null) }
+    var pinchActive by remember { mutableStateOf(false) }
+    var selectedModule by remember { mutableIntStateOf(0) }
+    var modelReady by remember { mutableStateOf(false) }
+    val landmarkerState = remember { mutableStateOf<HandLandmarker?>(null) }
+    val worker = remember { Executors.newSingleThreadExecutor() }
+    val frameBusy = remember { AtomicBoolean(false) }
+    val lastInference = remember { AtomicLong(0L) }
+    val lastPinch = remember { AtomicBoolean(false) }
+    val lastTracking = remember { java.util.concurrent.atomic.AtomicReference("") }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
+    LaunchedEffect(Unit) {
+        val detector = withContext(Dispatchers.IO) {
+            runCatching { createHandLandmarker(context) }.getOrNull()
+        }
+        landmarkerState.value = detector
+        modelReady = detector != null
+        handStatus = if (detector != null) "Hand tracking ready • offline inference" else "Hand model unavailable • touch controls remain active"
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            landmarkerState.value?.close()
+            worker.shutdownNow()
+            roomAnchor?.detach()
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        val screenWidth = maxWidth
+        val screenHeight = maxHeight
+
+        ARSceneView(
+            modifier = Modifier.fillMaxSize(),
+            viewNodeWindowManager = windowManager,
+            planeRenderer = true,
+            sessionConfiguration = { session, config ->
+                config.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
+                config.depthMode = if (session.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
+                    Config.DepthMode.AUTOMATIC
+                } else {
+                    Config.DepthMode.DISABLED
+                }
+                config.lightEstimationMode = Config.LightEstimationMode.ENVIRONMENTAL_HDR
+            },
+            onSessionUpdated = { _, frame ->
+                if (roomAnchor == null && frame.camera.trackingState == TrackingState.TRACKING) {
+                    val plane = frame.getUpdatedPlanes().firstOrNull {
+                        it.type == Plane.Type.HORIZONTAL_UPWARD_FACING &&
+                            it.trackingState == TrackingState.TRACKING
+                    }
+                    if (plane != null) {
+                        runCatching { plane.createAnchor(plane.centerPose) }.onSuccess { anchor ->
+                            roomAnchor = anchor
+                            arStatus = "Room surface anchored • windows placed in 3D"
+                        }
+                    }
+                }
+
+                val tracking = frame.camera.trackingState.name
+                if (lastTracking.getAndSet(tracking) != tracking) {
+                    mainHandler.post { trackingStatus = "AR tracking • $tracking" }
+                }
+
+                val detector = landmarkerState.value
+                val now = SystemClock.elapsedRealtime()
+                if (detector != null && now - lastInference.get() >= 110L &&
+                    frameBusy.compareAndSet(false, true)
+                ) {
+                    val cameraImage = runCatching { frame.acquireCameraImage() }.getOrNull()
+                    if (cameraImage == null) {
+                        frameBusy.set(false)
+                    } else {
+                        lastInference.set(now)
+                        worker.execute {
+                            try {
+                                val mpImage = MediaImageBuilder(cameraImage).build()
+                                val options = ImageProcessingOptions.builder()
+                                    .setRotationDegrees(0)
+                                    .build()
+                                val result = detector.detect(mpImage, options)
+                                val landmarks = result.landmarks().firstOrNull()
+                                if (landmarks != null && landmarks.size > 8) {
+                                    val index = landmarks[8]
+                                    val thumb = landmarks[4]
+                                    val x = index.x().coerceIn(0f, 1f)
+                                    val y = index.y().coerceIn(0f, 1f)
+                                    val isPinching = hypot(index.x() - thumb.x(), index.y() - thumb.y()) < 0.055f
+                                    val wasPinching = lastPinch.getAndSet(isPinching)
+                                    mainHandler.post {
+                                        handPoint = Offset(x, y)
+                                        pinchActive = isPinching
+                                        handStatus = if (isPinching) "PINCH • select / activate" else "Hand detected • point with index finger"
+                                        if (isPinching && !wasPinching) {
+                                            selectedModule = when {
+                                                x < 0.34f -> 0
+                                                x < 0.67f -> 1
+                                                else -> 2
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    lastPinch.set(false)
+                                    mainHandler.post {
+                                        handPoint = null
+                                        pinchActive = false
+                                        handStatus = "Show your hand to the rear camera"
+                                    }
+                                }
+                            } catch (_: Exception) {
+                                // Camera frames can be temporarily unavailable while ARCore reconfigures.
+                            } finally {
+                                runCatching { cameraImage.close() }
+                                frameBusy.set(false)
+                            }
+                        }
+                    }
+                }
+            },
+            onSessionFailed = { error ->
+                arStatus = "ARCore unavailable: ${error.message ?: "check Google Play Services for AR"}"
+            },
+            onTrackingFailureChanged = { reason ->
+                if (reason != null) trackingStatus = "Tracking limited • ${reason.name}"
+            }
+        ) {
+            roomAnchor?.let { anchor ->
+                AnchorNode(anchor = anchor) {
+                    ViewNode(
+                        windowManager = windowManager,
+                        unlit = true,
+                        position = Position(0f, 0.55f, 0f),
+                        rotation = Rotation(x = -90f)
+                    ) {
+                        Card(
+                            modifier = Modifier.width(300.dp).height(176.dp),
+                            shape = RoundedCornerShape(22.dp),
+                            colors = CardDefaults.cardColors(containerColor = ArPanel)
+                        ) {
+                            Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                                Text("JARVIS • SPATIAL COMMAND", color = ArAccent, fontWeight = FontWeight.Black, fontSize = 14.sp)
+                                Text("Room-anchored application surface", color = Color.White, fontSize = 12.sp)
+                                Text("AI Command  •  Project Atlas  •  3D Forge", color = ArMuted, fontSize = 10.sp)
+                                Text("Six-degree tracking active", color = ArAccent, fontSize = 10.sp)
+                            }
+                        }
+                    }
+                    ViewNode(
+                        windowManager = windowManager,
+                        unlit = true,
+                        position = Position(0.85f, 0.42f, -0.25f),
+                        rotation = Rotation(x = -90f, y = -12f)
+                    ) {
+                        Card(
+                            modifier = Modifier.width(210.dp).height(132.dp),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xE91B2B40))
+                        ) {
+                            Column(Modifier.fillMaxSize().padding(13.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                Text("PROJECT ATLAS", color = ArAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text("Architecture  •  Ready", color = Color.White, fontSize = 10.sp)
+                                Text("Implementation  •  Active", color = Color.White, fontSize = 10.sp)
+                                Text("Review  •  Queued", color = Color.White, fontSize = 10.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Column(
+            Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                .background(Color(0xB908111D)).padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onExit) { Icon(Icons.Default.ArrowBack, "Exit immersive mode", tint = Color.White) }
+                Column(Modifier.weight(1f)) {
+                    Text("JARVIS IMMERSIVE", color = Color.White, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
+                    Text("ARCORE • WORLD TRACKING • DEPTH", color = ArAccent, fontSize = 9.sp)
+                }
+                Icon(Icons.Default.CenterFocusStrong, null, tint = ArAccent)
+            }
+            Text(arStatus, color = Color.White, fontSize = 11.sp)
+            Text(trackingStatus, color = ArMuted, fontSize = 10.sp)
+            Text(handStatus, color = if (modelReady) ArAccent else ArMuted, fontSize = 10.sp)
+        }
+
+        handPoint?.let { point ->
+            Box(
+                Modifier.offset(
+                    x = screenWidth * point.x - 14.dp,
+                    y = screenHeight * point.y - 14.dp
+                ).size(28.dp).clip(CircleShape)
+                    .background(if (pinchActive) ArAccent.copy(alpha = 0.35f) else Color.Transparent)
+            ) {
+                Canvas(Modifier.fillMaxSize()) {
+                    drawCircle(
+                        color = ArAccent,
+                        radius = size.minDimension * 0.42f,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx())
+                    )
+                    drawCircle(color = ArAccent, radius = 3.dp.toPx())
+                }
+            }
+        }
+
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .background(Color(0xD9091421)).padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("HAND-SELECTABLE SPATIAL MODULES", color = ArAccent, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                listOf("AI COMMAND", "PROJECTS", "3D FORGE").forEachIndexed { index, name ->
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        color = if (selectedModule == index) Color(0xFF244B64) else Color(0xFF17283A),
+                        shape = RoundedCornerShape(12.dp),
+                        onClick = { selectedModule = index }
+                    ) {
+                        Text(name, color = if (selectedModule == index) ArAccent else Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 12.dp, horizontal = 5.dp))
+                    }
+                }
+            }
+            Text(
+                if (pinchActive) "Pinch detected • module ${selectedModule + 1} selected" else "Point with index finger • pinch to select • tap modules as fallback",
+                color = ArMuted,
+                fontSize = 9.sp
+            )
+        }
+    }
+}
+
+private fun createHandLandmarker(context: Context): HandLandmarker {
+    val model = File(context.filesDir, "spatial_models/hand_landmarker.task")
+    model.parentFile?.mkdirs()
+    if (!model.isFile || model.length() < 1_000_000L) {
+        val connection = URL(HandModelUrl).openConnection() as HttpURLConnection
+        connection.connectTimeout = 20_000
+        connection.readTimeout = 45_000
+        connection.instanceFollowRedirects = true
+        try {
+            connection.connect()
+            check(connection.responseCode in 200..299) { "Hand model download failed: HTTP ${connection.responseCode}" }
+            connection.inputStream.use { input -> model.outputStream().use { output -> input.copyTo(output) } }
+        } finally {
+            connection.disconnect()
+        }
+    }
+    val buffer = FileInputStream(model).channel.use { channel ->
+        channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size())
+    }
+    val base = BaseOptions.builder().setModelAssetBuffer(buffer).build()
+    val options = HandLandmarker.HandLandmarkerOptions.builder()
+        .setBaseOptions(base)
+        .setRunningMode(RunningMode.IMAGE)
+        .setNumHands(2)
+        .setMinHandDetectionConfidence(0.55f)
+        .setMinHandPresenceConfidence(0.5f)
+        .setMinTrackingConfidence(0.5f)
+        .build()
+    return HandLandmarker.createFromOptions(context, options)
+}
