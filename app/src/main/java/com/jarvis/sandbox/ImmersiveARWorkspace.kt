@@ -118,7 +118,7 @@ fun ImmersiveARWorkspace(onExit: () -> Unit) {
             },
             onSessionUpdated = { _, frame ->
                 if (roomAnchor == null && frame.camera.trackingState == TrackingState.TRACKING) {
-                    val plane = frame.getUpdatedPlanes().firstOrNull {
+                    val plane = frame.getUpdatedTrackables(Plane::class.java).firstOrNull {
                         it.type == Plane.Type.HORIZONTAL_UPWARD_FACING &&
                             it.trackingState == TrackingState.TRACKING
                     }
