@@ -110,7 +110,10 @@ fun SandboxApp(workspace: File) {
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Bg),
-                    actions = {\n                        IconButton(onClick = { page = "Spatial OS" }) { Icon(Icons.Default.ViewInAr, "Open Spatial OS", tint = Accent) }\n                        Icon(Icons.Default.Shield, null, tint = Accent, modifier = Modifier.padding(end = 12.dp))\n                    }
+                    actions = {
+                        IconButton(onClick = { page = "Spatial OS" }) { Icon(Icons.Default.ViewInAr, "Open Spatial OS", tint = Accent) }
+                        Icon(Icons.Default.Shield, null, tint = Accent, modifier = Modifier.padding(end = 12.dp))
+                    }
                 )
             },
             bottomBar = {
@@ -159,7 +162,8 @@ fun SandboxApp(workspace: File) {
                     })
                     "Agent" -> AgentScreen(workerUrl = workerUrl, workerToken = workerToken)
                     "Swarm" -> SwarmDashboard(workerUrl = workerUrl, workerToken = workerToken)
-                    "Spatial" -> SpatialForgeScreen(workerUrl = workerUrl, workerToken = workerToken)\n                    "Spatial OS" -> SpatialOSScreen()
+                    "Spatial" -> SpatialForgeScreen(workerUrl = workerUrl, workerToken = workerToken)
+                    "Spatial OS" -> SpatialOSScreen()
                     "Bridge" -> BridgeScreen(onImport = { importLauncher.launch(arrayOf("*/*")) })
                     "3D Lab" -> ThreeDLabScreen(
                         workerUrl = workerUrl,
@@ -234,7 +238,8 @@ fun HomeScreen(workspace: File, onNavigate: (String) -> Unit) {
             Triple("Files", "Manage project files in the private workspace", Icons.Default.Folder),
             Triple("Terminal", "Run safe built-in workspace commands", Icons.Default.Terminal),
             Triple("Agent", "Direct the local JARVIS worker swarm", Icons.Default.Psychology),
-            Triple("Bridge", "Import Blender models and exchange project assets", Icons.Default.ViewInAr),\n            Triple("Spatial OS", "Arrange floating windows with touch gestures", Icons.Default.ViewInAr)
+            Triple("Bridge", "Import Blender models and exchange project assets", Icons.Default.ViewInAr),
+            Triple("Spatial OS", "Arrange floating windows with touch gestures", Icons.Default.ViewInAr)
         ).forEach { (name, desc, icon) ->
             Card(colors = CardDefaults.cardColors(containerColor = Panel), modifier = Modifier.fillMaxWidth().clickable { onNavigate(name) }) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -346,9 +351,20 @@ private fun runSafeCommand(root: File, raw: String): String {
     }
     return try {
         when(parts[0]) {
-            "help" -> "Commands:\nhelp\npwd\nls\nmkdir NAME\ntouch NAME\nwrite NAME TEXT\ncat NAME\nrm NAME\n\nOnly files in workspace root are supported."
+            "help" -> "Commands:
+help
+pwd
+ls
+mkdir NAME
+touch NAME
+write NAME TEXT
+cat NAME
+rm NAME
+
+Only files in workspace root are supported."
             "pwd" -> "/workspace"
-            "ls" -> root.list()?.sorted()?.joinToString("\n") ?: "(empty)"
+            "ls" -> root.list()?.sorted()?.joinToString("
+") ?: "(empty)"
             "mkdir" -> { require(parts.size >= 2); target(parts[1]).mkdir(); "Folder created: ${parts[1]}" }
             "touch" -> { require(parts.size >= 2); target(parts[1]).apply { if (!exists()) createNewFile() }; "File ready: ${parts[1]}" }
             "write" -> {
