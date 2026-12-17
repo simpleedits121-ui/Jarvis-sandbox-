@@ -216,8 +216,8 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                                                 Text(label, color = Color.White, fontSize = 10.sp)
                                             }
                                         }
-                                    }
                                         TextButton(onClick = { onOpenModule("Swarm") }) { Text("OPEN PROJECTS", color = SpatialAccent, fontSize = 9.sp) }
+                                    }
                                     "viewport" -> {
                                         Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF091522)), contentAlignment = Alignment.Center) {
                                             Text("3D SPACE  ◇", color = SpatialAccent, fontSize = 19.sp, fontWeight = FontWeight.Light, letterSpacing = 3.sp)
