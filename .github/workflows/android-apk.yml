@@ -22,6 +22,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Restore stable debug signing key
+        shell: bash
+        run: |
+          mkdir -p ci
+          base64 --decode ci/jarvis-debug.keystore.b64 > ci/jarvis-debug.keystore
+          chmod 600 ci/jarvis-debug.keystore
+
       - name: Install Android SDK packages
         shell: bash
         run: |
@@ -38,6 +45,13 @@ jobs:
 
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug
+
+      - name: Verify APK package and signature
+        shell: bash
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep "^package:"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
