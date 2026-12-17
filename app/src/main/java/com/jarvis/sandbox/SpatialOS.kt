@@ -80,8 +80,8 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
             title = module.uppercase(),
             subtitle = "ON-DEMAND APPLICATION",
             kind = "module",
-            x = 12f,
-            y = 18f,
+            x = 12f + ((id - 1) % 3) * 18f,
+            y = 18f + ((id - 1) % 3) * 24f,
             moduleName = module
         )
         focused = id
@@ -167,8 +167,8 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                 val maxHeightDp = maxHeight
                 panels.sortedBy { it.id == focused }.forEach { panel ->
                     if (!panel.minimized) {
-                        val width = (maxWidthDp - 24.dp).coerceIn(220.dp, 520.dp)
-                        val panelHeight = (maxHeightDp - 24.dp).coerceAtLeast(180.dp).coerceAtMost(620.dp)
+                        val width = (maxWidthDp * 0.92f).coerceAtLeast(200.dp).coerceAtMost(520.dp)
+                        val panelHeight = (maxHeightDp * 0.82f).coerceAtLeast(220.dp).coerceAtMost(620.dp)
                         Card(
                             modifier = Modifier
                                  .offset(x = panel.x.dp, y = panel.y.dp)
@@ -179,7 +179,7 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                                     scaleX = panel.scale
                                     scaleY = panel.scale
                                     rotationZ = panel.rotation
-                                    shadowElevation = if (panel.id == focused) 24.dp.toPx() else 10.dp.toPx()
+                                    shadowElevation = if (panel.id == focused) 10.dp.toPx() else 1.dp.toPx()
                                 }
                                 .border(
                                     width = if (panel.id == focused) 1.dp else 0.6.dp,
