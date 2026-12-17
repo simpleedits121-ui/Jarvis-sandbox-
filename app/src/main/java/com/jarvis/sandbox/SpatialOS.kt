@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -23,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -130,12 +132,13 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false) {
 
             BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = 6.dp)) {
                 val maxWidthDp = maxWidth
-                panels.forEach { panel ->
+                panels.sortedBy { it.id == focused }.forEach { panel ->
                     if (!panel.minimized) {
                         val width = (maxWidthDp - 28.dp).coerceIn(230.dp, 310.dp)
                         Card(
                             modifier = Modifier
-                                .offset(x = panel.x.dp, y = panel.y.dp)
+                                 .offset(x = panel.x.dp, y = panel.y.dp)
+                                .zIndex(if (panel.id == focused) 1f else 0f)
                                 .width(width)
                                 .height(if (panel.id == focused) 190.dp else 176.dp)
                                 .graphicsLayer {
@@ -149,6 +152,12 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false) {
                                     color = if (panel.id == focused) SpatialAccent.copy(alpha = 0.9f) else Color(0xFF9BA7B6).copy(alpha = 0.22f),
                                     shape = RoundedCornerShape(25.dp)
                                 )
+                                .pointerInput(panel.id) {
+                                    detectTapGestures(onTap = {
+                                        focused = panel.id
+                                        panels = panels.filterNot { it.id == panel.id } + panel
+                                    })
+                                }
                                 .pointerInput(panel.id, density) {
                                     detectTransformGestures { _, pan, zoomChange, rotationChange ->
                                         focused = panel.id
