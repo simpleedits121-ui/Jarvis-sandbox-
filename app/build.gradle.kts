@@ -12,16 +12,30 @@ android {
         applicationId = "com.jarvis.sandbox"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.6.1"
+        versionCode = 7
+        versionName = "0.6.2"
     }
 
-    // Keep CI/debug builds installable beside the user's existing JARVIS app.
-    // This avoids destructive uninstall steps while the debug signing key changes per runner.
+    // A new install ID avoids colliding with earlier spatial preview APKs
+    // that were signed by ephemeral GitHub runner debug keys.
+    // Subsequent CI builds keep this ID and use the stable debug keystore below.
+    signingConfigs {
+        create("spatialDebug") {
+            storeFile = rootProject.file("ci/jarvis-debug.keystore")
+            storePassword = "jarvisdebug"
+            keyAlias = "jarvisdebug"
+            keyPassword = "jarvisdebug"
+        }
+    }
+
     buildTypes {
         getByName("debug") {
-            applicationIdSuffix = ".spatial"
+            applicationIdSuffix = ".spatial2"
             versionNameSuffix = "-spatial"
+            val stableDebugKey = rootProject.file("ci/jarvis-debug.keystore")
+            if (stableDebugKey.exists()) {
+                signingConfig = signingConfigs.getByName("spatialDebug")
+            }
         }
     }
 
