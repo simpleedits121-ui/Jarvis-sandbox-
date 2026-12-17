@@ -53,9 +53,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.hypot
 
-private val ArPanel = Color(0xE8172638)
-private val ArAccent = Color(0xFF67DFFF)
-private val ArMuted = Color(0xFFB0C1D3)
+private val ArPanel = Color(0xE61B2029)
+private val ArAccent = Color(0xFF9ADCF0)
+private val ArMuted = Color(0xFFADB6C2)
 private val HandModelUrl = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
 
 /**
@@ -277,7 +277,11 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, holographicMode: Boolean = false) {
 
         Column(
             Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                .background(Color(0xB908111D)).padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(Color(0xD9161B23))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -314,7 +318,11 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, holographicMode: Boolean = false) {
 
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                .background(Color(0xD9091421)).padding(10.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(Color(0xE0161B23))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
+                .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text("HAND-SELECTABLE SPATIAL MODULES", color = ArAccent, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
