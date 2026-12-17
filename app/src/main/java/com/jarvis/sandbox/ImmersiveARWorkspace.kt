@@ -63,7 +63,7 @@ private val HandModelUrl = "https://storage.googleapis.com/mediapipe-models/hand
  * Hand landmarks are inferred locally by MediaPipe after a one-time model download.
  */
 @Composable
-fun ImmersiveARWorkspace(onExit: () -> Unit) {
+fun ImmersiveARWorkspace(onExit: () -> Unit, holographicMode: Boolean = false) {
     val context = LocalContext.current
     val windowManager = rememberViewNodeManager()
     var roomAnchor by remember { mutableStateOf<Anchor?>(null) }
@@ -106,7 +106,7 @@ fun ImmersiveARWorkspace(onExit: () -> Unit) {
         ARSceneView(
             modifier = Modifier.fillMaxSize(),
             viewNodeWindowManager = windowManager,
-            planeRenderer = true,
+            planeRenderer = !holographicMode,
             sessionConfiguration = { session, config ->
                 config.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
                 config.depthMode = if (session.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
@@ -202,13 +202,13 @@ fun ImmersiveARWorkspace(onExit: () -> Unit) {
                     ViewNode(
                         windowManager = windowManager,
                         unlit = true,
-                        position = Position(0f, 0.55f, 0f),
-                        rotation = Rotation(x = -90f)
+                        position = Position(-0.42f, 1.45f, -0.35f),
+                        rotation = Rotation(x = 0f, y = 0f, z = 0f)
                     ) {
                         Card(
                             modifier = Modifier.width(300.dp).height(176.dp),
                             shape = RoundedCornerShape(22.dp),
-                            colors = CardDefaults.cardColors(containerColor = ArPanel)
+                            colors = CardDefaults.cardColors(containerColor = if (holographicMode) Color(0xD90B2440) else ArPanel)
                         ) {
                             Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                                 Text("JARVIS • SPATIAL COMMAND", color = ArAccent, fontWeight = FontWeight.Black, fontSize = 14.sp)
@@ -221,13 +221,13 @@ fun ImmersiveARWorkspace(onExit: () -> Unit) {
                     ViewNode(
                         windowManager = windowManager,
                         unlit = true,
-                        position = Position(0.85f, 0.42f, -0.25f),
-                        rotation = Rotation(x = -90f, y = -12f)
+                        position = Position(0.72f, 1.22f, -0.42f),
+                        rotation = Rotation(x = 0f, y = -12f, z = 0f)
                     ) {
                         Card(
                             modifier = Modifier.width(210.dp).height(132.dp),
                             shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xE91B2B40))
+                            colors = CardDefaults.cardColors(containerColor = if (holographicMode) Color(0xD9123150) else Color(0xE91B2B40))
                         ) {
                             Column(Modifier.fillMaxSize().padding(13.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                 Text("PROJECT ATLAS", color = ArAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
@@ -250,7 +250,7 @@ fun ImmersiveARWorkspace(onExit: () -> Unit) {
                 IconButton(onClick = onExit) { Icon(Icons.Default.ArrowBack, "Exit immersive mode", tint = Color.White) }
                 Column(Modifier.weight(1f)) {
                     Text("JARVIS IMMERSIVE", color = Color.White, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
-                    Text("ARCORE • WORLD TRACKING • DEPTH", color = ArAccent, fontSize = 9.sp)
+                    Text(if (holographicMode) "HOLOGRAPHIC UI • WORLD TRACKING • DEPTH" else "ROOM SCALE • WORLD TRACKING • DEPTH", color = ArAccent, fontSize = 9.sp)
                 }
                 Icon(Icons.Default.CenterFocusStrong, null, tint = ArAccent)
             }
