@@ -32,16 +32,54 @@ private data class AgentApproval(val id: String, val action: String, val reason:
 @Composable
 fun AgentScreen(workerUrl: String, workerToken: String) {
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    var localBase by remember { mutableStateOf("http://127.0.0.1:8080/v1") }
-    var localModel by remember { mutableStateOf("") }
-    var configOpen by remember { mutableStateOf(true) }
-    var configStatus by remember { mutableStateOf("Worker not checked. Start the Termux worker first.") }
+    var localBase by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("http://127.0.0.1:8080/v1") }
+    var localModel by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var configOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
+    var configStatus by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Worker not checked. Start the Termux worker first.") }
     var busy by remember { mutableStateOf(false) }
-    var input by remember { mutableStateOf("") }
-    var provider by remember { mutableStateOf("No model selected") }
-    var trace by remember { mutableStateOf("Local-only routing: local GGUF endpoint → deterministic CPU workers. No cloud fallback.") }
-    val messages = remember { mutableStateListOf<AgentChatLine>() }
-    val approvals = remember { mutableStateListOf<AgentApproval>() }
+    var input by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var provider by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("No model selected") }
+    var trace by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Local-only routing: local GGUF endpoint → deterministic CPU workers. No cloud fallback.") }
+    val messages = androidx.compose.runtime.saveable.rememberSaveable(
+        saver = androidx.compose.runtime.saveable.Saver<
+            androidx.compose.runtime.snapshots.SnapshotStateList<AgentChatLine>, String
+        >(
+            save = { state ->
+                JSONArray().apply {
+                    state.forEach { put(JSONObject().put("role", it.role).put("content", it.content)) }
+                }.toString()
+            },
+            restore = { raw ->
+                mutableStateListOf<AgentChatLine>().apply {
+                    val array = JSONArray(raw)
+                    for (i in 0 until array.length()) {
+                        val item = array.optJSONObject(i) ?: continue
+                        add(AgentChatLine(item.optString("role"), item.optString("content")))
+                    }
+                }
+            }
+        )
+    ) { mutableStateListOf<AgentChatLine>() }
+    val approvals = androidx.compose.runtime.saveable.rememberSaveable(
+        saver = androidx.compose.runtime.saveable.Saver<
+            androidx.compose.runtime.snapshots.SnapshotStateList<AgentApproval>, String
+        >(
+            save = { state ->
+                JSONArray().apply {
+                    state.forEach { put(JSONObject().put("id", it.id).put("action", it.action).put("reason", it.reason)) }
+                }.toString()
+            },
+            restore = { raw ->
+                mutableStateListOf<AgentApproval>().apply {
+                    val array = JSONArray(raw)
+                    for (i in 0 until array.length()) {
+                        val item = array.optJSONObject(i) ?: continue
+                        add(AgentApproval(item.optString("id"), item.optString("action"), item.optString("reason")))
+                    }
+                }
+            }
+        )
+    ) { mutableStateListOf<AgentApproval>() }
 
     fun refreshApprovals() {
         val base = workerUrl
