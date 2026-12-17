@@ -209,7 +209,7 @@ fun SandboxApp(workspace: File) {
                     "Agent" -> AgentScreen(workerUrl = workerUrl, workerToken = workerToken)
                     "Swarm" -> SwarmDashboard(workerUrl = workerUrl, workerToken = workerToken)
                     "Spatial" -> SpatialForgeScreen(workerUrl = workerUrl, workerToken = workerToken)
-                    "Spatial OS" -> SpatialOSScreen(onExit = { page = "Home" })
+                    "Spatial OS" -> SpatialOSScreen(onExit = { page = "Home" }, onOpenModule = { destination -> page = destination })
                     "Bridge" -> BridgeScreen(onImport = { importLauncher.launch(arrayOf("*/*")) })
                     "3D Lab" -> ThreeDLabScreen(
                         workerUrl = workerUrl,
