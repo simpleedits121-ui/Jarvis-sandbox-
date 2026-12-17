@@ -17,6 +17,7 @@ private enum class SpatialMode { TOUCH, IMMERSIVE }
 fun SpatialOSScreen(onExit: () -> Unit = {}) {
     var mode by remember { mutableStateOf(SpatialMode.TOUCH) }
     var batterySaver by remember { mutableStateOf(false) }
+    var holographicMode by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -39,12 +40,15 @@ fun SpatialOSScreen(onExit: () -> Unit = {}) {
         }
         if (mode == SpatialMode.IMMERSIVE) {
             FilterChip(selected = batterySaver, onClick = { batterySaver = !batterySaver }, label = { Text(if (batterySaver) "Battery saver ON" else "Battery saver") })
+            if (!batterySaver) {
+                FilterChip(selected = holographicMode, onClick = { holographicMode = !holographicMode }, label = { Text(if (holographicMode) "Holographic" else "Room scale") })
+            }
         }
         Box(Modifier.fillMaxSize()) {
             when {
                 mode == SpatialMode.TOUCH -> TouchSpatialWorkspace()
                 batterySaver -> TouchSpatialWorkspace(wallpaperMode = true)
-                else -> ImmersiveARWorkspace(onExit = { mode = SpatialMode.TOUCH })
+                else -> ImmersiveARWorkspace(onExit = { mode = SpatialMode.TOUCH }, holographicMode = holographicMode)
             }
         }
     }
