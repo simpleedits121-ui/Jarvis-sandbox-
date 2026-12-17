@@ -59,21 +59,11 @@ private data class FloatingPanel(
  */
 @Composable
 fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String) -> Unit = {}, renderModule: @Composable (String) -> Unit = {}) {
-    var nextId by remember { mutableIntStateOf(4) }
-    var focused by remember { mutableIntStateOf(1) }
-    var panels by remember {
-        mutableStateOf(
-            listOf(
-                FloatingPanel(1, "AI COMMAND", "Multi-model collaboration", "ai", 16f, 18f),
-                FloatingPanel(2, "PROJECT ATLAS", "Tasks • milestones • files", "project", 74f, 225f, 0.94f, -3f),
-                FloatingPanel(3, "SPATIAL VIEWPORT", "3D workspace preview", "viewport", 24f, 430f, 0.88f, 2f)
-            )
-        )
-    }
-    val density = LocalDensity.current
-    var wallpaperYaw by remember { mutableFloatStateOf(0f) }
-    var moduleMenuExpanded by remember { mutableStateOf(false) }
-
+    var nextId by remember { mutableIntStateOf(1) }
+    var focused by remember { mutableIntStateOf(-1) }
+    var panels by remember { mutableStateOf(emptyList<FloatingPanel>()) }
+    var windowNotice by remember { mutableStateOf("") }
+    val moduleStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     fun updatePanel(id: Int, transform: (FloatingPanel) -> FloatingPanel) {
         panels = panels.map { if (it.id == id) transform(it) else it }
     }
@@ -82,33 +72,39 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
         Modifier.fillMaxSize()
             .background(SpatialBg)
     ) {
-        Canvas(Modifier.fillMaxSize().pointerInput(wallpaperMode) {
-            if (wallpaperMode) detectDragGestures { change, drag ->
+        Canvas(Modifier.fillMaxSize().pointerInput(Unit) {
+            detectDragGestures { change, drag ->
                 change.consume()
-                wallpaperYaw = (wallpaperYaw + drag.x * 0.22f) % 360f
+                wallpaperYaw = (wallpaperYaw + drag.x * 0.18f) % 360f
+                wallpaperPitch = (wallpaperPitch + drag.y * 0.12f).coerceIn(-55f, 55f)
             }
         }) {
-            if (wallpaperMode) {
-                drawRect(Brush.verticalGradient(listOf(Color(0xFF07182A), Color(0xFF102D45), Color(0xFF050B17))))
-                rotate(wallpaperYaw, pivot = center) {
-                    drawCircle(Color(0xFF39C8FF).copy(alpha = 0.11f), radius = size.minDimension * 0.58f, center = center.copy(x = center.x + size.width * 0.30f))
-                    drawCircle(Color(0xFF7C65D8).copy(alpha = 0.10f), radius = size.minDimension * 0.40f, center = center.copy(x = center.x - size.width * 0.32f, y = center.y - size.height * 0.12f))
-                    drawCircle(Color(0xFF67DFFF).copy(alpha = 0.22f), radius = 2.dp.toPx(), center = center.copy(x = size.width * 0.18f, y = size.height * 0.22f))
-                }
-            } else {
-                drawRect(SpatialBg)
+            drawRect(Brush.verticalGradient(listOf(Color(0xFF07182A), Color(0xFF102D45), Color(0xFF050B17))))
+            val parallaxX = wallpaperYaw / 360f * size.width * 0.42f
+            val parallaxY = wallpaperPitch / 110f * size.height * 0.16f
+            rotate(wallpaperYaw * 0.12f, pivot = center) {
+                drawCircle(Color(0xFF39C8FF).copy(alpha = 0.12f), size.minDimension * 0.62f,
+                    center.copy(x = center.x + size.width * 0.30f - parallaxX * 0.45f, y = center.y + parallaxY * 0.35f))
+                drawCircle(Color(0xFF7C65D8).copy(alpha = 0.11f), size.minDimension * 0.43f,
+                    center.copy(x = center.x - size.width * 0.32f - parallaxX, y = center.y - size.height * 0.12f + parallaxY))
+                drawCircle(Color(0xFF67DFFF).copy(alpha = 0.18f), size.minDimension * 0.22f,
+                    center.copy(x = center.x + size.width * 0.02f - parallaxX * 0.2f, y = center.y + size.height * 0.30f + parallaxY * 0.6f))
             }
-            val step = 34.dp.toPx()
-            var x = 0f
-            while (x < size.width) {
-                var y = 0f
-                while (y < size.height) {
-                    drawCircle(Color(0xFF8BA0B6).copy(alpha = 0.075f), radius = 0.8.dp.toPx(), center = androidx.compose.ui.geometry.Offset(x, y))
-                    y += step
-                }
-                x += step
+            val gridStep = 44.dp.toPx()
+            var gridX = (parallaxX % gridStep) - gridStep
+            while (gridX < size.width) {
+                drawLine(Color(0xFF8BA0B6).copy(alpha = 0.045f),
+                    androidx.compose.ui.geometry.Offset(gridX, 0f),
+                    androidx.compose.ui.geometry.Offset(gridX, size.height), 0.7.dp.toPx())
+                gridX += gridStep
             }
-            drawCircle(SpatialAccent.copy(alpha = 0.045f), radius = size.minDimension * 0.42f, center = center)
+            var gridY = (parallaxY % gridStep) - gridStep
+            while (gridY < size.height) {
+                drawLine(Color(0xFF8BA0B6).copy(alpha = 0.045f),
+                    androidx.compose.ui.geometry.Offset(0f, gridY),
+                    androidx.compose.ui.geometry.Offset(size.width, gridY), 0.7.dp.toPx())
+                gridY += gridStep
+            }
         }
 
         Column(Modifier.fillMaxSize()) {
@@ -119,11 +115,13 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(if (wallpaperMode) "AMBIENT DISPLAY" else "WORKSPACE CONTROLS", color = Color.White.copy(alpha = 0.92f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.1.sp)
-                    Text(if (wallpaperMode) "CAMERA OFF • LOW POWER" else "WINDOWS • SPACES • LAYOUT", color = SpatialMuted, fontSize = 9.sp, letterSpacing = 0.7.sp)
+                    Text(if (wallpaperMode) "CAMERA OFF • LOW POWER" else "ON-DEMAND WINDOWS • MAX 6", color = SpatialMuted, fontSize = 9.sp, letterSpacing = 0.7.sp)
                 }
                 IconButton(onClick = {
-                    panels = panels.map { it.copy(x = 16f, y = when (it.id) { 1 -> 18f; 2 -> 225f; else -> 430f }, scale = 1f, rotation = 0f, minimized = false) }
-                    focused = 1
+                    panels = panels.mapIndexed { index, panel ->
+                        panel.copy(x = 12f, y = 18f + (index % 3) * 22f, scale = 1f, rotation = 0f, minimized = false)
+                    }
+                    focused = panels.lastOrNull()?.id ?: -1
                 }) { Icon(Icons.Default.RestartAlt, "Reset layout", tint = SpatialAccent) }
                 Box {
                     IconButton(onClick = { moduleMenuExpanded = true }) {
@@ -133,13 +131,7 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                         listOf("Agent", "Swarm", "Spatial Forge", "Files", "File detail", "Terminal", "3D Lab", "Bridge").forEach { module ->
                             DropdownMenuItem(text = { Text(module) }, onClick = {
                                 moduleMenuExpanded = false
-                                val id = nextId++
-                                panels = panels + FloatingPanel(
-                                    id = id, title = module.uppercase(), subtitle = "LIVE APPLICATION",
-                                    kind = "module", x = 16f + ((id % 3) * 12f),
-                                    y = 112f + ((id % 3) * 18f), moduleName = module
-                                )
-                                focused = id
+                                openModule(module)
                             })
                         }
                     }
@@ -148,15 +140,17 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
 
             BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = 6.dp)) {
                 val maxWidthDp = maxWidth
+                val maxHeightDp = maxHeight
                 panels.sortedBy { it.id == focused }.forEach { panel ->
                     if (!panel.minimized) {
-                        val width = (maxWidthDp - 28.dp).coerceIn(230.dp, 420.dp)
+                        val width = (maxWidthDp - 24.dp).coerceIn(220.dp, 520.dp)
+                        val panelHeight = (maxHeightDp - 24.dp).coerceAtLeast(180.dp).coerceAtMost(620.dp)
                         Card(
                             modifier = Modifier
                                  .offset(x = panel.x.dp, y = panel.y.dp)
                                 .zIndex(if (panel.id == focused) 1f else 0f)
                                 .width(width)
-                                .height(if (panel.kind == "module") 520.dp else if (panel.id == focused) 190.dp else 176.dp)
+                                .height(panelHeight)
                                 .graphicsLayer {
                                     scaleX = panel.scale
                                     scaleY = panel.scale
@@ -179,9 +173,9 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                                         focused = panel.id
                                         updatePanel(panel.id) { current ->
                                             current.copy(
-                                                x = (current.x + with(density) { pan.x.toDp().value }).coerceIn(-24f, maxWidthDp.value - 100f),
-                                                y = (current.y + with(density) { pan.y.toDp().value }).coerceIn(0f, 650f),
-                                                scale = (current.scale * zoomChange).coerceIn(0.68f, 1.35f),
+                                                x = (current.x + with(density) { pan.x.toDp().value }).coerceIn(0f, (maxWidthDp - width).coerceAtLeast(0.dp).value),
+                                                y = (current.y + with(density) { pan.y.toDp().value }).coerceIn(0f, (maxHeightDp - panelHeight).coerceAtLeast(0.dp).value),
+                                                scale = (current.scale * zoomChange).coerceIn(0.82f, 1.18f),
                                                 rotation = (current.rotation + rotationChange).coerceIn(-18f, 18f)
                                             )
                                         }
@@ -201,12 +195,15 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                                     IconButton(
                                         onClick = {
                                             updatePanel(panel.id) { it.copy(minimized = true) }
+                                            if (focused == panel.id) focused = panels.lastOrNull { it.id != panel.id && !it.minimized }?.id ?: -1
                                         },
                                         modifier = Modifier.size(30.dp)
                                     ) { Icon(Icons.Default.Remove, "Minimize window", tint = SpatialMuted) }
                                     IconButton(
                                         onClick = {
                                             panels = panels.filterNot { it.id == panel.id }
+                                            moduleStateHolder.removeState(panel.id.toString() + ":" + panel.moduleName)
+                                            if (focused == panel.id) focused = panels.lastOrNull { !it.minimized }?.id ?: -1
                                         },
                                         modifier = Modifier.size(30.dp)
                                     ) { Icon(Icons.Default.Close, "Close window", tint = SpatialMuted) }
@@ -245,7 +242,17 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                                             Box(Modifier.fillMaxWidth().weight(1f)
                                                 .clip(RoundedCornerShape(12.dp))
                                                 .background(Color(0xFF091522)).padding(8.dp)) {
-                                                key(panel.id, module) { renderModule(module) }
+                                                if (panel.id == focused) {
+                                                    moduleStateHolder.SaveableStateProvider(panel.id.toString() + ":" + module) {
+                                                        renderModule(module)
+                                                    }
+                                                } else {
+                                                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
+                                                        horizontalAlignment = Alignment.CenterHorizontally) {
+                                                        Text("SUSPENDED TO SAVE MEMORY", color = SpatialAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                        Text("Tap this window to resume. Only the focused app is active.", color = SpatialMuted, fontSize = 10.sp)
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -287,7 +294,7 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
             Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.CenterFocusStrong, null, tint = SpatialAccent, modifier = Modifier.size(13.dp))
                 Spacer(Modifier.width(5.dp))
-                Text(if (wallpaperMode) "WALLPAPER MODE • SWIPE EMPTY SPACE TO ROTATE" else "2.5D TOUCH MODE", color = SpatialMuted, fontSize = 8.sp)
+                Text(if (wallpaperMode) "AMBIENT PANORAMA" else if (windowNotice.isNotEmpty()) windowNotice else if (panels.isEmpty()) "LIGHTWEIGHT DESKTOP • OPEN AN APP FROM +" else "TOUCH PAN TO LOOK • PINCH TO SCALE • TWIST TO ROTATE", color = SpatialMuted, fontSize = 8.sp)
             }
         }
     }
