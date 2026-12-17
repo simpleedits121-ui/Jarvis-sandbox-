@@ -211,7 +211,7 @@ fun SandboxApp(workspace: File) {
                     "Spatial" -> SpatialForgeScreen(workerUrl = workerUrl, workerToken = workerToken)
                     "Spatial OS" -> SpatialOSScreen(
                         onExit = { page = "Home" },
-                        onOpenModule = {},
+                        onOpenModule = { destination -> page = destination },
                         renderModule = { module ->
                             when (module) {
                                 "Agent" -> AgentScreen(workerUrl = workerUrl, workerToken = workerToken)
