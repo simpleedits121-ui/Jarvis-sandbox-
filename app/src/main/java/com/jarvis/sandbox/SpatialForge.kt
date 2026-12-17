@@ -36,14 +36,14 @@ private data class ForgePart(
 
 @Composable
 fun SpatialForgeScreen(workerUrl: String, workerToken: String) {
-    var goal by remember { mutableStateOf("Construct a Rem-inspired humanoid blockout") }
-    var status by remember { mutableStateOf("Nano-Builder ready. Connect to the local Termux worker.") }
+    var goal by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Construct a Rem-inspired humanoid blockout") }
+    var status by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Nano-Builder ready. Connect to the local Termux worker.") }
     var objects by remember { mutableStateOf(listOf<ForgePart>()) }
     var events by remember { mutableStateOf(listOf<String>()) }
     var busy by remember { mutableStateOf(false) }
-    var yaw by remember { mutableFloatStateOf(-0.55f) }
-    var pitch by remember { mutableFloatStateOf(0.12f) }
-    var zoom by remember { mutableFloatStateOf(1f) }
+    var yaw by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(-0.55f) }
+    var pitch by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(0.12f) }
+    var zoom by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(1f) }
 
     fun refresh() {
         busy = true
