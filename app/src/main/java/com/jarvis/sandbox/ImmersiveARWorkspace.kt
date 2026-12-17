@@ -65,7 +65,7 @@ private val HandModelUrl = "https://storage.googleapis.com/mediapipe-models/hand
  * Hand landmarks are inferred locally by MediaPipe after a one-time model download.
  */
 @Composable
-fun ImmersiveARWorkspace(onExit: () -> Unit, holographicMode: Boolean = false) {
+fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}, holographicMode: Boolean = false) {
     val context = LocalContext.current
     val windowManager = rememberViewNodeManager()
     var roomAnchor by remember { mutableStateOf<Anchor?>(null) }
@@ -131,7 +131,7 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, holographicMode: Boolean = false) {
                     if (plane != null) {
                         runCatching { plane.createAnchor(plane.centerPose) }.onSuccess { anchor ->
                             roomAnchor = anchor
-                            arStatus = "Room surface anchored • windows placed in 3D"
+                            arStatus = "AR camera • room tracking active"
                         }
                     }
                 }
@@ -351,7 +351,7 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, holographicMode: Boolean = false) {
                         modifier = Modifier.weight(1f),
                         color = if (selectedModule == index) Color(0xFF244B64) else Color(0xFF17283A),
                         shape = RoundedCornerShape(12.dp),
-                        onClick = { selectedModule = index }
+                        onClick = { selectedModule = index; onOpenModule(listOf("Agent", "Swarm", "3D Lab")[index]) }
                     ) {
                         Text(name, color = if (selectedModule == index) ArAccent else Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 12.dp, horizontal = 5.dp))
                     }
