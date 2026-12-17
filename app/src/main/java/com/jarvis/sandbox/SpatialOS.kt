@@ -31,10 +31,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalDensity
 import kotlin.math.roundToInt
 
-private val SpatialBg = Color(0xFF050A13)
-private val SpatialPanel = Color(0xE8172638)
-private val SpatialAccent = Color(0xFF67DFFF)
-private val SpatialMuted = Color(0xFFA4B6CA)
+private val SpatialBg = Color(0xFF080A0F)
+private val SpatialPanel = Color(0xE61B2029)
+private val SpatialAccent = Color(0xFF9ADCF0)
+private val SpatialMuted = Color(0xFFAEB6C2)
 
 private data class FloatingPanel(
     val id: Int,
@@ -99,7 +99,7 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false) {
             while (x < size.width) {
                 var y = 0f
                 while (y < size.height) {
-                    drawCircle(Color(0xFF29435A).copy(alpha = 0.34f), radius = 1.1.dp.toPx(), center = androidx.compose.ui.geometry.Offset(x, y))
+                    drawCircle(Color(0xFF8BA0B6).copy(alpha = 0.075f), radius = 0.8.dp.toPx(), center = androidx.compose.ui.geometry.Offset(x, y))
                     y += step
                 }
                 x += step
@@ -145,9 +145,9 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false) {
                                     shadowElevation = if (panel.id == focused) 24.dp.toPx() else 10.dp.toPx()
                                 }
                                 .border(
-                                    width = if (panel.id == focused) 1.2.dp else 0.7.dp,
-                                    color = if (panel.id == focused) SpatialAccent.copy(alpha = 0.9f) else Color(0xFF6B829B).copy(alpha = 0.55f),
-                                    shape = RoundedCornerShape(20.dp)
+                                    width = if (panel.id == focused) 1.dp else 0.6.dp,
+                                    color = if (panel.id == focused) SpatialAccent.copy(alpha = 0.9f) else Color(0xFF9BA7B6).copy(alpha = 0.22f),
+                                    shape = RoundedCornerShape(25.dp)
                                 )
                                 .pointerInput(panel.id, density) {
                                     detectTransformGestures { _, pan, zoomChange, rotationChange ->
