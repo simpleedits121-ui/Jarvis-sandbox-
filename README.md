@@ -81,3 +81,10 @@ This is the first geometry milestone, not a finished cinematic character: it has
 ## v0.7 Humanoid Rigging
 
 Character Forge exports a 17-joint humanoid skeleton and per-vertex skin weights in GLB. This milestone improves model usability and deformation support; it does not change the current character appearance or add animation clips yet. See `CHANGELOG_V0.7.md`.
+
+
+## JARVIS Spatial OS — touch-first spatial desktop prototype
+
+The **Spatial OS** entry opens a separate 2.5D workspace without replacing the existing Spatial Forge. It provides movable floating panels for AI command, project status and a viewport placeholder. Use one-finger drag to move a panel, pinch to scale it, and a two-finger twist to rotate it. Minimized panels can be restored from the bottom dock; new panels can be added and the layout reset.
+
+This milestone is a screen-space spatial UI prototype for a normal Android phone. It is **not** room-anchored AR, a VR headset environment, or camera-based hand tracking. Those require separate AR/hand-tracking integrations and device capability checks. Existing Forge, Swarm, worker and Character Forge modules remain intact.
