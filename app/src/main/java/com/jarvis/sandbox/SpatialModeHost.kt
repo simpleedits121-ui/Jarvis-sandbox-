@@ -58,7 +58,7 @@ fun SpatialOSScreen(onExit: () -> Unit = {}) {
             }
         }
 
-        Column(
+        if (mode == SpatialMode.TOUCH) Column(
             Modifier.align(Alignment.TopCenter).fillMaxWidth()
                 .statusBarsPadding()
                 .padding(horizontal = 14.dp, vertical = 8.dp),
