@@ -250,31 +250,124 @@ fun SandboxApp(workspace: File) {
 
 @Composable
 fun HomeScreen(workspace: File, onNavigate: (String) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text("Your workspace. Your AI production team.", fontSize = 23.sp, fontWeight = FontWeight.Bold)
-        Text("A local-first control center for building JARVIS and creating digital assets.", color = Muted)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatCard("WORKSPACE", "${workspace.walkTopDown().count { it.isFile }} files", Modifier.weight(1f))
-            StatCard("EXECUTION", "Restricted", Modifier.weight(1f))
-        }
-        Text("WORKBENCH", color = Accent, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
-        listOf(
-            Triple("Files", "Manage project files in the private workspace", Icons.Default.Folder),
-            Triple("Terminal", "Run safe built-in workspace commands", Icons.Default.Terminal),
-            Triple("Agent", "Direct the local JARVIS worker swarm", Icons.Default.Psychology),
-            Triple("Bridge", "Import Blender models and exchange project assets", Icons.Default.ViewInAr),
-            Triple("Spatial OS", "Arrange floating windows with touch gestures", Icons.Default.ViewInAr)
-        ).forEach { (name, desc, icon) ->
-            Card(colors = CardDefaults.cardColors(containerColor = Panel), modifier = Modifier.fillMaxWidth().clickable { onNavigate(name) }) {
-                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(icon, null, tint = Accent, modifier = Modifier.size(30.dp))
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) { Text(name, fontWeight = FontWeight.Bold); Text(desc, color = Muted, fontSize = 12.sp) }
-                    Icon(Icons.Default.ChevronRight, null, tint = Muted)
+    val fileCount = remember(workspace) { workspace.walkTopDown().count { it.isFile } }
+    val modules = listOf(
+        Triple("Agent", "Command your local AI operator", Icons.Default.Psychology),
+        Triple("Swarm", "Coordinate specialist agents and tasks", Icons.Default.Groups),
+        Triple("3D Lab", "Build and inspect 3D assets", Icons.Default.ViewInAr),
+        Triple("Spatial", "Create and edit spatial scenes", Icons.Default.Hub),
+        Triple("Files", "Your private project library", Icons.Default.Folder),
+        Triple("Terminal", "Run safe workspace operations", Icons.Default.Terminal)
+    )
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("THURSDAY • JARVIS WORKSPACE", color = Muted, fontSize = 10.sp, letterSpacing = 1.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Make something\nextraordinary.", color = Color.White, fontSize = 31.sp, lineHeight = 36.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Surface(shape = RoundedCornerShape(18.dp), color = Color(0xFF142B3D)) {
+                        Icon(Icons.Default.AutoAwesome, null, tint = Accent, modifier = Modifier.padding(14.dp).size(25.dp))
+                    }
+                }
+                Card(
+                    onClick = { onNavigate("Spatial OS") },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(26.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF132B3D))
+                ) {
+                    Box(Modifier.fillMaxWidth().background(
+                        androidx.compose.ui.graphics.Brush.linearGradient(
+                            listOf(Color(0xFF173B52), Color(0xFF102131), Color(0xFF171D32))
+                        )
+                    )) {
+                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Surface(shape = RoundedCornerShape(10.dp), color = Color.White.copy(alpha = 0.10f)) {
+                                    Icon(Icons.Default.ViewInAr, null, tint = Color(0xFFB7EDFF), modifier = Modifier.padding(9.dp).size(19.dp))
+                                }
+                                Spacer(Modifier.width(9.dp))
+                                Text("JARVIS SPATIAL OS", color = Color(0xFFB7EDFF), fontSize = 10.sp, letterSpacing = 1.5.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.weight(1f))
+                                Text("PREVIEW", color = Color.White.copy(alpha = 0.55f), fontSize = 9.sp, letterSpacing = 1.sp)
+                            }
+                            Text("Your workspace,
+beyond the screen.", color = Color.White, fontSize = 23.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Enter spatial environment", color = Color(0xFFB7EDFF), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.width(6.dp))
+                                Icon(Icons.Default.ArrowForward, null, tint = Color(0xFFB7EDFF), modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
                 }
             }
         }
-        Text("Safety: file access is limited to this app workspace unless you explicitly import or export files.", color = Muted, fontSize = 11.sp)
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                WorkspaceMetric("PROJECT FILES", fileCount.toString(), Icons.Default.Folder, Modifier.weight(1f))
+                WorkspaceMetric("RUNTIME", "LOCAL", Icons.Default.Shield, Modifier.weight(1f))
+                WorkspaceMetric("AI MODE", "ON-DEVICE", Icons.Default.Memory, Modifier.weight(1f))
+            }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("YOUR WORKBENCH", color = Color.White, fontSize = 13.sp, letterSpacing = 1.3.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.weight(1f))
+                Text("6 MODULES", color = Muted, fontSize = 9.sp, letterSpacing = 1.sp)
+            }
+        }
+        items(modules.chunked(2)) { pair ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                pair.forEach { (name, desc, icon) ->
+                    Card(
+                        onClick = { onNavigate(name) },
+                        modifier = Modifier.weight(1f).height(142.dp),
+                        shape = RoundedCornerShape(21.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF111C2A))
+                    ) {
+                        Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.SpaceBetween) {
+                            Surface(shape = RoundedCornerShape(12.dp), color = Accent.copy(alpha = 0.10f)) {
+                                Icon(icon, null, tint = Accent, modifier = Modifier.padding(9.dp).size(20.dp))
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(desc, color = Muted, fontSize = 10.sp, lineHeight = 14.sp, maxLines = 2)
+                            }
+                        }
+                    }
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+        item {
+            Surface(shape = RoundedCornerShape(18.dp), color = Color(0xFF0E1723)) {
+                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Lock, null, tint = Color(0xFF80DDB2), modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text("PRIVATE BY DEFAULT", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                        Text("Workspace files stay in app-private storage unless you export them.", color = Muted, fontSize = 10.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceMetric(title: String, value: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier = Modifier) {
+    Surface(modifier = modifier, shape = RoundedCornerShape(16.dp), color = Color(0xFF111C2A)) {
+        Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Icon(icon, null, tint = Accent, modifier = Modifier.size(16.dp))
+            Text(value, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(title, color = Muted, fontSize = 8.sp, letterSpacing = 0.7.sp, maxLines = 1)
+        }
     }
 }
 
