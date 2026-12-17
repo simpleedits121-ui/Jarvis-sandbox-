@@ -35,7 +35,7 @@ private val ShellGlass = Color(0xC9141D2A)
  * enters ARCore only after the user explicitly selects it.
  */
 @Composable
-fun SpatialOSScreen(onExit: () -> Unit = {}) {
+fun SpatialOSScreen(onExit: () -> Unit = {}, onOpenModule: (String) -> Unit = {}) {
     var mode by remember { mutableStateOf(SpatialMode.TOUCH) }
     var batterySaver by remember { mutableStateOf(false) }
     var holographicMode by remember { mutableStateOf(false) }
@@ -49,10 +49,11 @@ fun SpatialOSScreen(onExit: () -> Unit = {}) {
     ) {
         Crossfade(targetState = mode, label = "spatial-mode") { activeMode ->
             when {
-                activeMode == SpatialMode.TOUCH -> TouchSpatialWorkspace()
+                activeMode == SpatialMode.TOUCH -> TouchSpatialWorkspace(onOpenModule = onOpenModule)
                 batterySaver -> TouchSpatialWorkspace(wallpaperMode = true)
                 else -> ImmersiveARWorkspace(
                     onExit = { mode = SpatialMode.TOUCH },
+                    onOpenModule = onOpenModule,
                     holographicMode = holographicMode
                 )
             }
