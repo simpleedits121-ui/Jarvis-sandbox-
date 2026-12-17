@@ -52,7 +52,7 @@ private data class FloatingPanel(
  * not room-anchored AR or a headset environment.
  */
 @Composable
-fun SpatialOSScreen() {
+fun TouchSpatialWorkspace() {
     var nextId by remember { mutableIntStateOf(4) }
     var focused by remember { mutableIntStateOf(1) }
     var panels by remember {
