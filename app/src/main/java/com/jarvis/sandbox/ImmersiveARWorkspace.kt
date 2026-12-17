@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -73,12 +74,16 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, holographicMode: Boolean = false) {
     var handPoint by remember { mutableStateOf<Offset?>(null) }
     var pinchActive by remember { mutableStateOf(false) }
     var selectedModule by remember { mutableIntStateOf(0) }
+    var commandPosition by remember { mutableStateOf(Offset(-0.42f, 1.45f)) }
+    var commandScale by remember { mutableFloatStateOf(1f) }
     var modelReady by remember { mutableStateOf(false) }
     val landmarkerState = remember { mutableStateOf<HandLandmarker?>(null) }
     val worker = remember { Executors.newSingleThreadExecutor() }
     val frameBusy = remember { AtomicBoolean(false) }
     val lastInference = remember { AtomicLong(0L) }
     val lastPinch = remember { AtomicBoolean(false) }
+    val lastPinchPoint = remember { java.util.concurrent.atomic.AtomicReference<Offset?>(null) }
+    val lastTwoHandSpan = remember { java.util.concurrent.atomic.AtomicReference<Float?>(null) }
     val lastTracking = remember { java.util.concurrent.atomic.AtomicReference("") }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
@@ -152,7 +157,8 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, holographicMode: Boolean = false) {
                                     .setRotationDegrees(0)
                                     .build()
                                 val result = detector.detect(mpImage, options)
-                                val landmarks = result.landmarks().firstOrNull()
+                                val allHands = result.landmarks()
+                                val landmarks = allHands.firstOrNull()
                                 if (landmarks != null && landmarks.size > 8) {
                                     val index = landmarks[8]
                                     val thumb = landmarks[4]
@@ -160,8 +166,31 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, holographicMode: Boolean = false) {
                                     val y = index.y().coerceIn(0f, 1f)
                                     val isPinching = hypot(index.x() - thumb.x(), index.y() - thumb.y()) < 0.055f
                                     val wasPinching = lastPinch.getAndSet(isPinching)
+                                    val currentPoint = Offset(x, y)
+                                    val previousPoint = if (isPinching) lastPinchPoint.getAndSet(currentPoint) else lastPinchPoint.getAndSet(null)
+                                    val twoHandSpan = if (allHands.size >= 2) {
+                                        val a = allHands[0][0]
+                                        val b = allHands[1][0]
+                                        hypot(a.x() - b.x(), a.y() - b.y())
+                                    } else null
                                     mainHandler.post {
-                                        handPoint = Offset(x, y)
+                                        if (isPinching && wasPinching && previousPoint != null) {
+                                            val dx = (currentPoint.x - previousPoint.x) * 1.8f
+                                            val dy = (previousPoint.y - currentPoint.y) * 1.5f
+                                            commandPosition = Offset(
+                                                (commandPosition.x + dx).coerceIn(-1.15f, 1.15f),
+                                                (commandPosition.y + dy).coerceIn(0.75f, 2.15f)
+                                            )
+                                        }
+                                        if (twoHandSpan != null && isPinching) {
+                                            val previousSpan = lastTwoHandSpan.getAndSet(twoHandSpan)
+                                            if (previousSpan != null && previousSpan > 0.01f) {
+                                                commandScale = (commandScale * (twoHandSpan / previousSpan)).coerceIn(0.65f, 1.5f)
+                                            }
+                                        } else {
+                                            lastTwoHandSpan.set(null)
+                                        }
+                                        handPoint = currentPoint
                                         pinchActive = isPinching
                                         handStatus = if (isPinching) "PINCH • select / activate" else "Hand detected • point with index finger"
                                         if (isPinching && !wasPinching) {
@@ -176,6 +205,8 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, holographicMode: Boolean = false) {
                                     lastPinch.set(false)
                                     mainHandler.post {
                                         handPoint = null
+                                        lastPinchPoint.set(null)
+                                        lastTwoHandSpan.set(null)
                                         pinchActive = false
                                         handStatus = "Show your hand to the rear camera"
                                     }
@@ -202,11 +233,14 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, holographicMode: Boolean = false) {
                     ViewNode(
                         windowManager = windowManager,
                         unlit = true,
-                        position = Position(-0.42f, 1.45f, -0.35f),
+                        position = Position(commandPosition.x, commandPosition.y, -0.35f),
                         rotation = Rotation(x = 0f, y = 0f, z = 0f)
                     ) {
                         Card(
-                            modifier = Modifier.width(300.dp).height(176.dp),
+                            modifier = Modifier.width(300.dp).height(176.dp).graphicsLayer {
+                                scaleX = commandScale
+                                scaleY = commandScale
+                            },
                             shape = RoundedCornerShape(22.dp),
                             colors = CardDefaults.cardColors(containerColor = if (holographicMode) Color(0xD90B2440) else ArPanel)
                         ) {
