@@ -375,17 +375,19 @@ private fun runSafeCommand(root: File, raw: String): String {
     }
     return try {
         when(parts[0]) {
-            "help" -> """Commands:
-help
-pwd
-ls
-mkdir NAME
-touch NAME
-write NAME TEXT
-cat NAME
-rm NAME
-
-Only files in workspace root are supported."""
+            "help" -> listOf(
+                "Commands:",
+                "help",
+                "pwd",
+                "ls",
+                "mkdir NAME",
+                "touch NAME",
+                "write NAME TEXT",
+                "cat NAME",
+                "rm NAME",
+                "",
+                "Only files in workspace root are supported."
+            ).joinToString("\n")
             "pwd" -> "/workspace"
             "ls" -> root.list()?.sorted()?.joinToString("\n") ?: "(empty)"
             "mkdir" -> { require(parts.size >= 2); target(parts[1]).mkdir(); "Folder created: ${parts[1]}" }
