@@ -57,7 +57,7 @@ private data class FloatingPanel(
  * not room-anchored AR or a headset environment.
  */
 @Composable
-fun TouchSpatialWorkspace(wallpaperMode: Boolean = false) {
+fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String) -> Unit = {}) {
     var nextId by remember { mutableIntStateOf(4) }
     var focused by remember { mutableIntStateOf(1) }
     var panels by remember {
@@ -109,9 +109,9 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false) {
             drawCircle(SpatialAccent.copy(alpha = 0.045f), radius = size.minDimension * 0.42f, center = center)
         }
 
-        Column(Modifier.fillMaxSize().padding(top = 112.dp)) {
+        Column(Modifier.fillMaxSize()) {
             Row(
-                Modifier.fillMaxWidth().background(Color(0xE90A1422)).padding(horizontal = 14.dp, vertical = 12.dp),
+                Modifier.align(Alignment.End).padding(top = 8.dp, end = 10.dp).clip(RoundedCornerShape(24.dp)).background(Color(0xD9161B23)).padding(horizontal = 8.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -205,7 +205,8 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false) {
                                             }
                                         }
                                         Text("One task • shared context • verified handoff", color = Color.White, fontSize = 11.sp)
-                                        Text("Provider connections are not configured in this visual prototype.", color = SpatialMuted, fontSize = 9.sp)
+                                        Text("Open the working AI workspace to chat and manage agents.", color = SpatialMuted, fontSize = 9.sp)
+                                        TextButton(onClick = { onOpenModule("Agent") }) { Text("OPEN AI COMMAND", color = SpatialAccent, fontSize = 9.sp) }
                                     }
                                     "project" -> {
                                         listOf("Architecture  •  Ready", "Implementation  •  In progress", "Tests & review  •  Queued").forEachIndexed { index, label ->
