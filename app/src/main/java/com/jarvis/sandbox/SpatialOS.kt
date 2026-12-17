@@ -107,15 +107,15 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false) {
             drawCircle(SpatialAccent.copy(alpha = 0.045f), radius = size.minDimension * 0.42f, center = center)
         }
 
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().padding(top = 112.dp)) {
             Row(
                 Modifier.fillMaxWidth().background(Color(0xE90A1422)).padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("JARVIS SPATIAL OS", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Black, letterSpacing = 1.3.sp)
-                    Text(if (wallpaperMode) "BATTERY SAVER • CAMERA OFF • MANUAL BACKGROUND ROTATION" else "TOUCHSPATIAL • EXPERIMENTAL DESKTOP", color = SpatialAccent, fontSize = 9.sp, letterSpacing = 0.5.sp)
+                    Text(if (wallpaperMode) "AMBIENT DISPLAY" else "WORKSPACE CONTROLS", color = Color.White.copy(alpha = 0.92f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.1.sp)
+                    Text(if (wallpaperMode) "CAMERA OFF • LOW POWER" else "WINDOWS • SPACES • LAYOUT", color = SpatialMuted, fontSize = 9.sp, letterSpacing = 0.7.sp)
                 }
                 IconButton(onClick = {
                     panels = panels.map { it.copy(x = 16f, y = when (it.id) { 1 -> 18f; 2 -> 225f; else -> 430f }, scale = 1f, rotation = 0f, minimized = false) }
