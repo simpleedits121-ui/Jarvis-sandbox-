@@ -28,13 +28,13 @@ private data class SwarmTaskUi(val id: String, val goal: String, val status: Str
 fun SwarmDashboard(workerUrl: String, workerToken: String) {
     var agents by remember { mutableStateOf<List<SwarmAgentUi>>(emptyList()) }
     var tasks by remember { mutableStateOf<List<SwarmTaskUi>>(emptyList()) }
-    var goal by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf("Connect to the local Termux worker to load your team.") }
+    var goal by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var status by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Connect to the local Termux worker to load your team.") }
     var busy by remember { mutableStateOf(false) }
-    var selectedTask by remember { mutableStateOf<SwarmTaskUi?>(null) }
-    var taskDetail by remember { mutableStateOf("") }
-    var forgeStatus by remember { mutableStateOf("Generate the v0.6 smooth-mesh anime character build locally.") }
-    var forgeUrl by remember { mutableStateOf("") }
+    var selectedTaskId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var taskDetail by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var forgeStatus by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Generate the v0.6 smooth-mesh anime character build locally.") }
+    var forgeUrl by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     val context = LocalContext.current
 
     fun refresh() {
@@ -103,7 +103,7 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
                     val subtasks = json.optJSONArray("subtasks")
                     if (subtasks != null) for (i in 0 until subtasks.length()) { val item = subtasks.optJSONObject(i) ?: continue; lines.add("${item.optString("agent_name")}: ${item.optString("status")}\n${item.optString("result")}") }
                     taskDetail = lines.joinToString("\n\n") + "\n\nSupervisor: " + (json.optJSONObject("review")?.optString("note") ?: "Review pending")
-                    selectedTask = task
+                    selectedTaskId = task.id
                     status = "Coordination run finished • review required"
                 }.onFailure { status = "Run failed: ${it.message}" }
                 busy = false
@@ -170,14 +170,15 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = { runTask(task) }, enabled = !busy && task.status != "review", modifier = Modifier.weight(1f)) { Text("Run team") }
-                            OutlinedButton(onClick = { selectedTask = task; taskDetail = task.review.ifBlank { "No review report yet." } }, modifier = Modifier.weight(1f)) { Text("Details") }
+                            OutlinedButton(onClick = { selectedTaskId = task.id; taskDetail = task.review.ifBlank { "No review report yet." } }, modifier = Modifier.weight(1f)) { Text("Details") }
                         }
                     }
                 }
             }
         }
-        if (selectedTask != null) {
-            AlertDialog(onDismissRequest = { selectedTask = null }, title = { Text("Swarm report") }, text = { Text(taskDetail.ifBlank { selectedTask?.review ?: "No report available." }) }, confirmButton = { TextButton(onClick = { selectedTask = null }) { Text("Close") } })
+        if (selectedTaskId != null) {
+            val selectedTask = tasks.firstOrNull { it.id == selectedTaskId }
+            AlertDialog(onDismissRequest = { selectedTaskId = null }, title = { Text("Swarm report") }, text = { Text(taskDetail.ifBlank { selectedTask?.review ?: "No report available." }) }, confirmButton = { TextButton(onClick = { selectedTaskId = null }) { Text("Close") } })
         }
     }
 }
