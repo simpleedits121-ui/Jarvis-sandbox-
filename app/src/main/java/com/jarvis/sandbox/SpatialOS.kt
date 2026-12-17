@@ -72,6 +72,7 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
     }
     val density = LocalDensity.current
     var wallpaperYaw by remember { mutableFloatStateOf(0f) }
+    var wallpaperPitch by remember { mutableFloatStateOf(0f) }
     var moduleMenuExpanded by remember { mutableStateOf(false) }
 
     fun updatePanel(id: Int, transform: (FloatingPanel) -> FloatingPanel) {
@@ -90,33 +91,38 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
         Modifier.fillMaxSize()
             .background(SpatialBg)
     ) {
-        Canvas(Modifier.fillMaxSize().pointerInput(wallpaperMode) {
-            if (wallpaperMode) detectDragGestures { change, drag ->
+        Canvas(Modifier.fillMaxSize().pointerInput(Unit) {
+            detectDragGestures { change, drag ->
                 change.consume()
-                wallpaperYaw = (wallpaperYaw + drag.x * 0.22f) % 360f
+                // Manual touch look controls; the phone gyroscope is never used.
+                wallpaperYaw = (wallpaperYaw + drag.x * 0.18f) % 360f
+                wallpaperPitch = (wallpaperPitch + drag.y * 0.12f).coerceIn(-55f, 55f)
             }
         }) {
-            if (wallpaperMode) {
-                drawRect(Brush.verticalGradient(listOf(Color(0xFF07182A), Color(0xFF102D45), Color(0xFF050B17))))
-                rotate(wallpaperYaw, pivot = center) {
-                    drawCircle(Color(0xFF39C8FF).copy(alpha = 0.11f), radius = size.minDimension * 0.58f, center = center.copy(x = center.x + size.width * 0.30f))
-                    drawCircle(Color(0xFF7C65D8).copy(alpha = 0.10f), radius = size.minDimension * 0.40f, center = center.copy(x = center.x - size.width * 0.32f, y = center.y - size.height * 0.12f))
-                    drawCircle(Color(0xFF67DFFF).copy(alpha = 0.22f), radius = 2.dp.toPx(), center = center.copy(x = size.width * 0.18f, y = size.height * 0.22f))
-                }
-            } else {
-                drawRect(SpatialBg)
+            drawRect(Brush.verticalGradient(listOf(Color(0xFF07182A), Color(0xFF102D45), Color(0xFF050B17))))
+            val parallaxX = wallpaperYaw / 360f * size.width * 0.42f
+            val parallaxY = wallpaperPitch / 110f * size.height * 0.16f
+            rotate(wallpaperYaw * 0.12f, pivot = center) {
+                drawCircle(Color(0xFF39C8FF).copy(alpha = 0.12f), radius = size.minDimension * 0.62f,
+                    center = center.copy(x = center.x + size.width * 0.30f - parallaxX * 0.45f, y = center.y + parallaxY * 0.35f))
+                drawCircle(Color(0xFF7C65D8).copy(alpha = 0.11f), radius = size.minDimension * 0.43f,
+                    center = center.copy(x = center.x - size.width * 0.32f - parallaxX, y = center.y - size.height * 0.12f + parallaxY))
+                drawCircle(Color(0xFF67DFFF).copy(alpha = 0.20f), radius = size.minDimension * 0.22f,
+                    center = center.copy(x = center.x + size.width * 0.02f - parallaxX * 0.2f, y = center.y + size.height * 0.30f + parallaxY * 0.6f))
             }
             val step = 34.dp.toPx()
-            var x = 0f
+            var x = (parallaxX % step) - step
             while (x < size.width) {
-                var y = 0f
+                var y = (parallaxY % step) - step
                 while (y < size.height) {
-                    drawCircle(Color(0xFF8BA0B6).copy(alpha = 0.075f), radius = 0.8.dp.toPx(), center = androidx.compose.ui.geometry.Offset(x, y))
+                    drawCircle(Color(0xFF8BA0B6).copy(alpha = 0.07f), radius = 0.8.dp.toPx(),
+                        center = androidx.compose.ui.geometry.Offset(x, y))
                     y += step
                 }
                 x += step
             }
-            drawCircle(SpatialAccent.copy(alpha = 0.045f), radius = size.minDimension * 0.42f, center = center)
+            drawCircle(SpatialAccent.copy(alpha = 0.045f), radius = size.minDimension * 0.42f,
+                center = center.copy(x = center.x - parallaxX * 0.08f, y = center.y + parallaxY * 0.08f))
         }
 
         Column(Modifier.fillMaxSize()) {
@@ -300,7 +306,7 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
             Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.CenterFocusStrong, null, tint = SpatialAccent, modifier = Modifier.size(13.dp))
                 Spacer(Modifier.width(5.dp))
-                Text(if (wallpaperMode) "WALLPAPER MODE • SWIPE EMPTY SPACE TO ROTATE" else "2.5D TOUCH MODE", color = SpatialMuted, fontSize = 8.sp)
+                Text(if (wallpaperMode) "AMBIENT PANORAMA" else "2.5D TOUCH MODE • PAN EMPTY SPACE TO LOOK", color = SpatialMuted, fontSize = 8.sp)
             }
         }
     }
