@@ -247,7 +247,7 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                                                 .clip(RoundedCornerShape(12.dp))
                                                 .background(Color(0xFF091522)).padding(8.dp)) {
                                                 if (panel.id == focused) {
-                                                    moduleStateHolder.SaveableStateProvider("\${panel.id}:$module") {
+                                                    moduleStateHolder.SaveableStateProvider("${panel.id}:$module") {
                                                         renderModule(module)
                                                     }
                                                 } else {
