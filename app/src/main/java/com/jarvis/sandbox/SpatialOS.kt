@@ -78,6 +78,14 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
         panels = panels.map { if (it.id == id) transform(it) else it }
     }
 
+    fun openModule(module: String) {
+        val id = nextId++
+        panels = panels + FloatingPanel(id, module.uppercase(), "LIVE APPLICATION", "module", 16f, 28f, moduleName = module)
+        focused = id
+    }
+
+    val moduleStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+
     Box(
         Modifier.fillMaxSize()
             .background(SpatialBg)
@@ -133,13 +141,7 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                         listOf("Agent", "Swarm", "Spatial Forge", "Files", "File detail", "Terminal", "3D Lab", "Bridge").forEach { module ->
                             DropdownMenuItem(text = { Text(module) }, onClick = {
                                 moduleMenuExpanded = false
-                                val id = nextId++
-                                panels = panels + FloatingPanel(
-                                    id = id, title = module.uppercase(), subtitle = "LIVE APPLICATION",
-                                    kind = "module", x = 16f + ((id % 3) * 12f),
-                                    y = 112f + ((id % 3) * 18f), moduleName = module
-                                )
-                                focused = id
+                                openModule(module)
                             })
                         }
                     }
@@ -151,12 +153,13 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                 panels.sortedBy { it.id == focused }.forEach { panel ->
                     if (!panel.minimized) {
                         val width = (maxWidthDp - 28.dp).coerceIn(230.dp, 420.dp)
+                        val panelHeight = if (panel.kind == "module") 520.dp else if (panel.id == focused) 190.dp else 176.dp
                         Card(
                             modifier = Modifier
                                  .offset(x = panel.x.dp, y = panel.y.dp)
                                 .zIndex(if (panel.id == focused) 1f else 0f)
                                 .width(width)
-                                .height(if (panel.kind == "module") 520.dp else if (panel.id == focused) 190.dp else 176.dp)
+                                .height(panelHeight)
                                 .graphicsLayer {
                                     scaleX = panel.scale
                                     scaleY = panel.scale
@@ -179,8 +182,8 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                                         focused = panel.id
                                         updatePanel(panel.id) { current ->
                                             current.copy(
-                                                x = (current.x + with(density) { pan.x.toDp().value }).coerceIn(-24f, maxWidthDp.value - 100f),
-                                                y = (current.y + with(density) { pan.y.toDp().value }).coerceIn(0f, 650f),
+                                                x = (current.x + with(density) { pan.x.toDp().value }).coerceIn(0f, (maxWidthDp - width).coerceAtLeast(0.dp).value),
+                                                y = (current.y + with(density) { pan.y.toDp().value }).coerceIn(0f, (maxHeight - panelHeight).coerceAtLeast(0.dp).value),
                                                 scale = (current.scale * zoomChange).coerceIn(0.68f, 1.35f),
                                                 rotation = (current.rotation + rotationChange).coerceIn(-18f, 18f)
                                             )
@@ -222,7 +225,7 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                                         }
                                         Text("One task • shared context • verified handoff", color = Color.White, fontSize = 11.sp)
                                         Text("Open the working AI workspace to chat and manage agents.", color = SpatialMuted, fontSize = 9.sp)
-                                        TextButton(onClick = { onOpenModule("Agent") }) { Text("OPEN AI COMMAND", color = SpatialAccent, fontSize = 9.sp) }
+                                        TextButton(onClick = { openModule("Agent") }) { Text("OPEN AI COMMAND", color = SpatialAccent, fontSize = 9.sp) }
                                     }
                                     "project" -> {
                                         listOf("Architecture  •  Ready", "Implementation  •  In progress", "Tests & review  •  Queued").forEachIndexed { index, label ->
@@ -232,11 +235,11 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                                                 Text(label, color = Color.White, fontSize = 10.sp)
                                             }
                                         }
-                                        TextButton(onClick = { onOpenModule("Swarm") }) { Text("OPEN PROJECTS", color = SpatialAccent, fontSize = 9.sp) }
+                                        TextButton(onClick = { openModule("Swarm") }) { Text("OPEN PROJECTS", color = SpatialAccent, fontSize = 9.sp) }
                                     }
                                     "viewport" -> {
                                         Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF091522)), contentAlignment = Alignment.Center) {
-                                            Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("3D SPACE  ◇", color = SpatialAccent, fontSize = 19.sp, fontWeight = FontWeight.Light, letterSpacing = 3.sp); TextButton(onClick = { onOpenModule("3D Lab") }) { Text("OPEN 3D FORGE", color = SpatialAccent, fontSize = 9.sp) } }
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("3D SPACE  ◇", color = SpatialAccent, fontSize = 19.sp, fontWeight = FontWeight.Light, letterSpacing = 3.sp); TextButton(onClick = { openModule("3D Lab") }) { Text("OPEN 3D FORGE", color = SpatialAccent, fontSize = 9.sp) } }
                                         }
                                     }
                                     "module" -> {
@@ -245,7 +248,17 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                                             Box(Modifier.fillMaxWidth().weight(1f)
                                                 .clip(RoundedCornerShape(12.dp))
                                                 .background(Color(0xFF091522)).padding(8.dp)) {
-                                                key(panel.id, module) { renderModule(module) }
+                                                if (panel.id == focused) {
+                                                    moduleStateHolder.SaveableStateProvider(panel.id.toString()) {
+                                                        renderModule(module)
+                                                    }
+                                                } else {
+                                                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
+                                                        horizontalAlignment = Alignment.CenterHorizontally) {
+                                                        Text("MODULE SUSPENDED", color = SpatialAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                        Text("Tap this window to resume its content.", color = SpatialMuted, fontSize = 10.sp)
+                                                    }
+                                                }
                                             }
                                         }
                                     }
