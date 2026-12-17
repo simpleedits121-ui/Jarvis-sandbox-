@@ -111,7 +111,7 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
 
         Column(Modifier.fillMaxSize()) {
             Row(
-                Modifier.align(Alignment.End).padding(top = 8.dp, end = 10.dp).clip(RoundedCornerShape(24.dp)).background(Color(0xD9161B23)).padding(horizontal = 8.dp, vertical = 2.dp),
+                Modifier.align(Alignment.End).padding(top = 62.dp, end = 10.dp).clip(RoundedCornerShape(24.dp)).background(Color(0xD9161B23)).padding(horizontal = 8.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -220,7 +220,7 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                                     }
                                     "viewport" -> {
                                         Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF091522)), contentAlignment = Alignment.Center) {
-                                            Text("3D SPACE  ◇", color = SpatialAccent, fontSize = 19.sp, fontWeight = FontWeight.Light, letterSpacing = 3.sp)
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {\n                                                Text("3D SPACE  ◇", color = SpatialAccent, fontSize = 19.sp, fontWeight = FontWeight.Light, letterSpacing = 3.sp)\n                                                TextButton(onClick = { onOpenModule("3D Lab") }) { Text("OPEN 3D FORGE", color = SpatialAccent, fontSize = 9.sp) }\n                                            }
                                         }
                                     }
                                     else -> {
