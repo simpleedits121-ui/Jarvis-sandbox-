@@ -125,42 +125,64 @@ fun SandboxApp(workspace: File) {
                 if (page != "Spatial OS") {
                     TopAppBar(
                         title = {
-                            Column {
-                                Text("JARVIS SANDBOX", fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
-                                Text("LOCAL WORKSPACE  •  SWARM v0.4", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("J A R V I S", fontWeight = FontWeight.Bold, letterSpacing = 2.4.sp, fontSize = 15.sp)
+                                Text(
+                                    when (page) {
+                                        "Home" -> "YOUR CREATIVE UNIVERSE"
+                                        "Files" -> "PRIVATE LIBRARY"
+                                        "Agent" -> "AI WORKSPACE"
+                                        "Swarm" -> "MULTI-AGENT STUDIO"
+                                        "3D Lab" -> "3D CREATION"
+                                        "Terminal" -> "DEVELOPER CONSOLE"
+                                        "Bridge" -> "DEVICE BRIDGE"
+                                        else -> "SPATIAL STUDIO"
+                                    },
+                                    color = Muted, fontSize = 9.sp, letterSpacing = 1.5.sp
+                                )
                             }
                         },
-                        colors = TopAppBarDefaults.topAppBarColors(containerColor = Bg),
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = Bg,
+                            titleContentColor = Color.White
+                        ),
                         actions = {
-                            IconButton(onClick = { page = "Spatial OS" }) { Icon(Icons.Default.ViewInAr, "Open Spatial OS", tint = Accent) }
-                            Icon(Icons.Default.Shield, null, tint = Accent, modifier = Modifier.padding(end = 12.dp))
+                            IconButton(onClick = { page = "Spatial OS" }) {
+                                Icon(Icons.Default.ViewInAr, "Open Spatial OS", tint = Color(0xFFB8DDF4))
+                            }
+                            Icon(Icons.Default.Shield, null, tint = Color(0xFF8EDBB5), modifier = Modifier.padding(end = 14.dp))
                         }
                     )
                 }
             },
             bottomBar = {
                 if (page != "Spatial OS") {
-                    NavigationBar(containerColor = Panel) {
-                        listOf("Home", "Files", "Terminal", "Agent", "Swarm", "Spatial", "Bridge", "3D Lab").forEach { item ->
+                    NavigationBar(
+                        containerColor = Color(0xFF0B111B),
+                        contentColor = Color.White,
+                        tonalElevation = 0.dp,
+                        windowInsets = NavigationBarDefaults.windowInsets
+                    ) {
+                        listOf("Home", "Files", "Agent", "Swarm", "Spatial OS").forEach { item ->
                             NavigationBarItem(
-                                selected = page == item,
+                                selected = page == item || (item == "Spatial OS" && page == "Spatial"),
                                 onClick = { page = item },
                                 icon = {
                                     Icon(when(item) {
-                                        "Home" -> Icons.Default.Dashboard
+                                        "Home" -> Icons.Default.Home
                                         "Files" -> Icons.Default.Folder
-                                        "Terminal" -> Icons.Default.Terminal
-                                        "Agent" -> Icons.Default.Psychology
-                                        "Bridge" -> Icons.Default.ViewInAr
-                                        "Swarm" -> Icons.Default.Groups
-                                        "Spatial" -> Icons.Default.ViewInAr
-                                        else -> Icons.Default.Polymer
-                                    }, contentDescription = item)
+                                        "Agent" -> Icons.Default.AutoAwesome
+                                        "Swarm" -> Icons.Default.Hub
+                                        else -> Icons.Default.ViewInAr
+                                    }, contentDescription = item, modifier = Modifier.size(21.dp))
                                 },
-                                label = { Text(item) },
+                                label = { Text(if (item == "Spatial OS") "Spatial" else item, fontSize = 10.sp) },
                                 colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = Accent, selectedTextColor = Accent,
-                                    indicatorColor = Color(0xFF20364B), unselectedTextColor = Muted
+                                    selectedIconColor = Color(0xFFB8DDF4),
+                                    selectedTextColor = Color(0xFFB8DDF4),
+                                    indicatorColor = Color(0xFF1B3042),
+                                    unselectedIconColor = Muted,
+                                    unselectedTextColor = Muted
                                 )
                             )
                         }
