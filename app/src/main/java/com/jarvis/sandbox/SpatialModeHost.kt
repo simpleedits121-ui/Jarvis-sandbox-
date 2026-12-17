@@ -37,7 +37,7 @@ private val ShellGlass = Color(0xD9141D2A)
  * only after explicit user selection. The launcher can be collapsed at any time.
  */
 @Composable
-fun SpatialOSScreen(onExit: () -> Unit = {}, onOpenModule: (String) -> Unit = {}) {
+fun SpatialOSScreen(onExit: () -> Unit = {}, onOpenModule: (String) -> Unit = {}, renderModule: @Composable (String) -> Unit = {}) {
     var mode by remember { mutableStateOf(SpatialMode.TOUCH) }
     var launcherVisible by remember { mutableStateOf(true) }
     var launcherOffset by remember { mutableStateOf(Offset.Zero) }
@@ -45,7 +45,7 @@ fun SpatialOSScreen(onExit: () -> Unit = {}, onOpenModule: (String) -> Unit = {}
     Box(Modifier.fillMaxSize().background(Color(0xFF05080E))) {
         Crossfade(targetState = mode, label = "spatial-mode") { activeMode ->
             if (activeMode == SpatialMode.TOUCH) {
-                TouchSpatialWorkspace(onOpenModule = onOpenModule)
+                TouchSpatialWorkspace(onOpenModule = onOpenModule, renderModule = renderModule)
             } else {
                 ImmersiveARWorkspace(
                     onExit = { mode = SpatialMode.TOUCH },

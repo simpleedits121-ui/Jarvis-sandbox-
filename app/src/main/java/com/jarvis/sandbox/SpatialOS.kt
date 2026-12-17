@@ -47,7 +47,8 @@ private data class FloatingPanel(
     val y: Float,
     val scale: Float = 1f,
     val rotation: Float = 0f,
-    val minimized: Boolean = false
+    val minimized: Boolean = false,
+    val moduleName: String? = null
 )
 
 /**
@@ -57,7 +58,7 @@ private data class FloatingPanel(
  * not room-anchored AR or a headset environment.
  */
 @Composable
-fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String) -> Unit = {}) {
+fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String) -> Unit = {}, renderModule: @Composable (String) -> Unit = {}) {
     var nextId by remember { mutableIntStateOf(4) }
     var focused by remember { mutableIntStateOf(1) }
     var panels by remember {
@@ -71,6 +72,7 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
     }
     val density = LocalDensity.current
     var wallpaperYaw by remember { mutableFloatStateOf(0f) }
+    var moduleMenuExpanded by remember { mutableStateOf(false) }
 
     fun updatePanel(id: Int, transform: (FloatingPanel) -> FloatingPanel) {
         panels = panels.map { if (it.id == id) transform(it) else it }
@@ -123,24 +125,38 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                     panels = panels.map { it.copy(x = 16f, y = when (it.id) { 1 -> 18f; 2 -> 225f; else -> 430f }, scale = 1f, rotation = 0f, minimized = false) }
                     focused = 1
                 }) { Icon(Icons.Default.RestartAlt, "Reset layout", tint = SpatialAccent) }
-                IconButton(onClick = {
-                    val id = nextId++
-                    panels = panels + FloatingPanel(id, "NEW WINDOW", "Move • scale • rotate", "new", 34f, 120f + (id % 3) * 52f)
-                    focused = id
-                }) { Icon(Icons.Default.Add, "Add floating window", tint = SpatialAccent) }
+                Box {
+                    IconButton(onClick = { moduleMenuExpanded = true }) {
+                        Icon(Icons.Default.Add, "Open application module", tint = SpatialAccent)
+                    }
+                    DropdownMenu(expanded = moduleMenuExpanded, onDismissRequest = { moduleMenuExpanded = false }) {
+                        listOf("Agent", "Swarm", "Spatial Forge", "Files", "File detail", "Terminal", "3D Lab", "Bridge").forEach { module ->
+                            DropdownMenuItem(text = { Text(module) }, onClick = {
+                                moduleMenuExpanded = false
+                                val id = nextId++
+                                panels = panels + FloatingPanel(
+                                    id = id, title = module.uppercase(), subtitle = "LIVE APPLICATION",
+                                    kind = "module", x = 16f + ((id % 3) * 12f),
+                                    y = 112f + ((id % 3) * 18f), moduleName = module
+                                )
+                                focused = id
+                            })
+                        }
+                    }
+                }
             }
 
             BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = 6.dp)) {
                 val maxWidthDp = maxWidth
                 panels.sortedBy { it.id == focused }.forEach { panel ->
                     if (!panel.minimized) {
-                        val width = (maxWidthDp - 28.dp).coerceIn(230.dp, 310.dp)
+                        val width = (maxWidthDp - 28.dp).coerceIn(230.dp, 420.dp)
                         Card(
                             modifier = Modifier
                                  .offset(x = panel.x.dp, y = panel.y.dp)
                                 .zIndex(if (panel.id == focused) 1f else 0f)
                                 .width(width)
-                                .height(if (panel.id == focused) 190.dp else 176.dp)
+                                .height(if (panel.kind == "module") 520.dp else if (panel.id == focused) 190.dp else 176.dp)
                                 .graphicsLayer {
                                     scaleX = panel.scale
                                     scaleY = panel.scale
@@ -220,12 +236,22 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                                     }
                                     "viewport" -> {
                                         Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF091522)), contentAlignment = Alignment.Center) {
-                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {\n                                                Text("3D SPACE  ◇", color = SpatialAccent, fontSize = 19.sp, fontWeight = FontWeight.Light, letterSpacing = 3.sp)\n                                                TextButton(onClick = { onOpenModule("3D Lab") }) { Text("OPEN 3D FORGE", color = SpatialAccent, fontSize = 9.sp) }\n                                            }
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("3D SPACE  ◇", color = SpatialAccent, fontSize = 19.sp, fontWeight = FontWeight.Light, letterSpacing = 3.sp); TextButton(onClick = { onOpenModule("3D Lab") }) { Text("OPEN 3D FORGE", color = SpatialAccent, fontSize = 9.sp) } }
+                                        }
+                                    }
+                                    "module" -> {
+                                        val module = panel.moduleName
+                                        if (module != null) {
+                                            Box(Modifier.fillMaxWidth().weight(1f)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(Color(0xFF091522)).padding(8.dp)) {
+                                                key(panel.id, module) { renderModule(module) }
+                                            }
                                         }
                                     }
                                     else -> {
                                         Text("This is a movable workspace surface.", color = Color.White, fontSize = 11.sp)
-                                        Text("Add real app content through future JARVIS modules.", color = SpatialMuted, fontSize = 9.sp)
+                                        Text("Choose an application from the + launcher.", color = SpatialMuted, fontSize = 9.sp)
                                     }
                                 }
                                 Text("DRAG TO MOVE  •  PINCH TO SCALE  •  TWIST TO ROTATE", color = SpatialAccent.copy(alpha = 0.8f), fontSize = 7.sp, letterSpacing = 0.45.sp)

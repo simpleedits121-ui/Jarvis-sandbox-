@@ -209,7 +209,66 @@ fun SandboxApp(workspace: File) {
                     "Agent" -> AgentScreen(workerUrl = workerUrl, workerToken = workerToken)
                     "Swarm" -> SwarmDashboard(workerUrl = workerUrl, workerToken = workerToken)
                     "Spatial" -> SpatialForgeScreen(workerUrl = workerUrl, workerToken = workerToken)
-                    "Spatial OS" -> SpatialOSScreen(onExit = { page = "Home" }, onOpenModule = { destination -> page = destination })
+                    "Spatial OS" -> SpatialOSScreen(
+                        onExit = { page = "Home" },
+                        onOpenModule = {},
+                        renderModule = { module ->
+                            when (module) {
+                                "Agent" -> AgentScreen(workerUrl = workerUrl, workerToken = workerToken)
+                                "Swarm" -> SwarmDashboard(workerUrl = workerUrl, workerToken = workerToken)
+                                "Spatial Forge" -> SpatialForgeScreen(workerUrl = workerUrl, workerToken = workerToken)
+                                "Files" -> FilesScreen(workspace, refresh,
+                                    onImport = { importLauncher.launch(arrayOf("*/*")) },
+                                    onSelect = { selectedFile = it })
+                                "File detail" -> FileDetailScreen(selectedFile, onBack = {},
+                                    onExport = { selectedFile?.let { exportLauncher.launch(it.name) } },
+                                    onDelete = { showConfirm = it })
+                                "Terminal" -> TerminalScreen(command, { command = it }, output, {
+                                    output = runSafeCommand(workspace, command)
+                                    command = ""
+                                    refresh++
+                                })
+                                "3D Lab" -> ThreeDLabScreen(
+                                    workerUrl = workerUrl,
+                                    onWorkerUrlChange = { workerUrl = it },
+                                    workerToken = workerToken,
+                                    onWorkerTokenChange = { workerToken = it },
+                                    imageName = imageName,
+                                    connectionStatus = workerStatus,
+                                    jobStatus = threeDStatus,
+                                    hasJob = threeDJobId != null,
+                                    hasOutput = threeDOutput != null,
+                                    onChooseImage = { imageLauncher.launch(arrayOf("image/*")) },
+                                    onCheckWorker = { checkWorker(workerUrl) { result -> workerStatus = result } },
+                                    onGenerate = {
+                                        val uri = imageUri
+                                        if (uri != null) submitImageTo3d(context.contentResolver, uri, workerUrl, workerToken) { result ->
+                                            threeDStatus = result
+                                            threeDJobId = Regex("JOB_ID=([a-f0-9-]+)").find(result)?.groupValues?.getOrNull(1)
+                                            threeDOutput = null
+                                        }
+                                    },
+                                    onCheckJob = {
+                                        val id = threeDJobId
+                                        if (id != null) check3dJob(workerUrl, id, workerToken) { result, filename ->
+                                            threeDStatus = result
+                                            if (filename != null) threeDOutput = filename
+                                        }
+                                    },
+                                    onDownloadOutput = {
+                                        val id = threeDJobId
+                                        val filename = threeDOutput
+                                        if (id != null && filename != null) download3dOutput(workerUrl, id, filename, workspace, workerToken) { result ->
+                                            threeDStatus = result
+                                            refresh++
+                                        }
+                                    }
+                                )
+                                "Bridge" -> BridgeScreen(onImport = { importLauncher.launch(arrayOf("*/*")) })
+                                else -> Text("Module unavailable: $module", color = Muted)
+                            }
+                        }
+                    )
                     "Bridge" -> BridgeScreen(onImport = { importLauncher.launch(arrayOf("*/*")) })
                     "3D Lab" -> ThreeDLabScreen(
                         workerUrl = workerUrl,
