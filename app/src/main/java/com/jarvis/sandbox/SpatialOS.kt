@@ -243,7 +243,7 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                                         }
                                         Text("One task • shared context • verified handoff", color = Color.White, fontSize = 11.sp)
                                         Text("Open the working AI workspace to chat and manage agents.", color = SpatialMuted, fontSize = 9.sp)
-                                        TextButton(onClick = { onOpenModule("Agent") }) { Text("OPEN AI COMMAND", color = SpatialAccent, fontSize = 9.sp) }
+                                        TextButton(onClick = { openModule("Agent") }) { Text("OPEN AI COMMAND", color = SpatialAccent, fontSize = 9.sp) }
                                     }
                                     "project" -> {
                                         listOf("Architecture  •  Ready", "Implementation  •  In progress", "Tests & review  •  Queued").forEachIndexed { index, label ->
@@ -253,11 +253,11 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                                                 Text(label, color = Color.White, fontSize = 10.sp)
                                             }
                                         }
-                                        TextButton(onClick = { onOpenModule("Swarm") }) { Text("OPEN PROJECTS", color = SpatialAccent, fontSize = 9.sp) }
+                                        TextButton(onClick = { openModule("Swarm") }) { Text("OPEN PROJECTS", color = SpatialAccent, fontSize = 9.sp) }
                                     }
                                     "viewport" -> {
                                         Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF091522)), contentAlignment = Alignment.Center) {
-                                            Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("3D SPACE  ◇", color = SpatialAccent, fontSize = 19.sp, fontWeight = FontWeight.Light, letterSpacing = 3.sp); TextButton(onClick = { onOpenModule("3D Lab") }) { Text("OPEN 3D FORGE", color = SpatialAccent, fontSize = 9.sp) } }
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("3D SPACE  ◇", color = SpatialAccent, fontSize = 19.sp, fontWeight = FontWeight.Light, letterSpacing = 3.sp); TextButton(onClick = { openModule("3D Lab") }) { Text("OPEN 3D FORGE", color = SpatialAccent, fontSize = 9.sp) } }
                                         }
                                     }
                                     "module" -> {
