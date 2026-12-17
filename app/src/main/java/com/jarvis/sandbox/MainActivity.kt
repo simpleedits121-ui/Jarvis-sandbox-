@@ -364,9 +364,6 @@ rm NAME
 Only files in workspace root are supported."""
             "pwd" -> "/workspace"
             "ls" -> root.list()?.sorted()?.joinToString("\n") ?: "(empty)"
-"/workspace"
-            "ls" -> root.list()?.sorted()?.joinToString("
-") ?: "(empty)"
             "mkdir" -> { require(parts.size >= 2); target(parts[1]).mkdir(); "Folder created: ${parts[1]}" }
             "touch" -> { require(parts.size >= 2); target(parts[1]).apply { if (!exists()) createNewFile() }; "File ready: ${parts[1]}" }
             "write" -> {
