@@ -255,13 +255,13 @@ fun SandboxApp(workspace: File) {
                                     onExport = { selectedFile?.let { exportLauncher.launch(it.name) } },
                                     onDelete = { showConfirm = it })
                                 "Terminal" -> TerminalScreen(command, { command = it }, output, {
-                                    val submitted = command
+                                    val submitted = command.take(2000)
                                     command = ""
                                     ioScope.launch {
                                         val result = withContext(Dispatchers.IO) {
                                             runSafeCommand(workspace, submitted)
                                         }
-                                        output = result
+                                        output = result.takeLast(12000)
                                         refresh++
                                     }
                                 })
