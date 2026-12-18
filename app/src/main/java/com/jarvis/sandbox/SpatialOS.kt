@@ -122,6 +122,10 @@ fun TouchSpatialWorkspace(
     var wallpaperYaw by rememberSaveable { mutableFloatStateOf(0f) }
     var wallpaperPitch by rememberSaveable { mutableFloatStateOf(0f) }
     var moduleMenuExpanded by remember { mutableStateOf(false) }
+    // Keep derived window order/dock membership stable across unrelated UI updates
+    // (for example menu and notice changes) instead of sorting/filtering each pass.
+    val orderedPanels = remember(panels, focused) { panels.sortedBy { it.id == focused } }
+    val minimizedPanels = remember(panels) { panels.filter { it.minimized } }
 
     fun openModule(module: String) {
         if (panels.size >= 6) {
@@ -234,7 +238,7 @@ fun TouchSpatialWorkspace(
             BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = 6.dp)) {
                 val maxWidthDp = maxWidth
                 val maxHeightDp = maxHeight
-                panels.sortedBy { it.id == focused }.forEach { panel ->
+                orderedPanels.forEach { panel ->
                     key(panel.id) {
                     if (!panel.minimized) {
                         val width = (maxWidthDp * 0.92f).coerceAtLeast(200.dp).coerceAtMost(520.dp)
@@ -365,14 +369,13 @@ fun TouchSpatialWorkspace(
         }
 
         // Restorable minimized windows stay in a compact dock.
-        val minimized = panels.filter { it.minimized }
-        if (minimized.isNotEmpty()) {
+        if (minimizedPanels.isNotEmpty()) {
             Row(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .background(Color(0xE9101D2C)).padding(8.dp),
                 horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                minimized.forEach { panel ->
+                minimizedPanels.forEach { panel ->
                     TextButton(onClick = {
                         updatePanel(panel.id) { it.copy(minimized = false) }
                         focused = panel.id
