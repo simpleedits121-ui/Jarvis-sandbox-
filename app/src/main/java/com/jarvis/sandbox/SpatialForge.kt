@@ -34,6 +34,20 @@ private data class ForgePart(
     val region: String
 )
 
+private data class ForgeFace(val points: List<Offset>, val depth: Float, val color: Color)
+
+private val FORGE_CUBE_VERTICES = listOf(
+    floatArrayOf(-1f,-1f,-1f), floatArrayOf(1f,-1f,-1f),
+    floatArrayOf(1f,1f,-1f), floatArrayOf(-1f,1f,-1f),
+    floatArrayOf(-1f,-1f,1f), floatArrayOf(1f,-1f,1f),
+    floatArrayOf(1f,1f,1f), floatArrayOf(-1f,1f,1f)
+)
+
+private val FORGE_CUBE_FACES = listOf(
+    listOf(0,1,2,3), listOf(4,7,6,5), listOf(0,4,5,1),
+    listOf(1,5,6,2), listOf(2,6,7,3), listOf(4,0,3,7)
+)
+
 @Composable
 fun SpatialForgeScreen(workerUrl: String, workerToken: String) {
     var goal by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Construct a Rem-inspired humanoid blockout") }
@@ -109,7 +123,7 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String) {
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF102438)), shape = RoundedCornerShape(18.dp)) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Text("LIVE 3D SCENE", color = Color(0xFF55D6FF), fontWeight = FontWeight.Bold)
-                ForgeViewport(objects = objects, yaw = yaw, pitch = pitch, zoom = zoom,
+                ForgeViewport(objects = remember(objects) { objects.takeLast(128) }, yaw = yaw, pitch = pitch, zoom = zoom,
                     onGesture = { dx, dy, scale ->
                         yaw += dx * 0.008f
                         pitch = (pitch + dy * 0.006f).coerceIn(-1.15f, 1.15f)
@@ -117,7 +131,10 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String) {
                     }, modifier = Modifier.fillMaxWidth().height(270.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Drag to orbit • Pinch to zoom", color = Color(0xFFB7C6D8), fontSize = 11.sp)
-                    Text("${objects.size} parts", color = Color(0xFF55D6FF), fontSize = 11.sp)
+                    Text(
+                        if (objects.size > 128) "Preview: 128 / ${objects.size}" else "${objects.size} parts",
+                        color = Color(0xFF55D6FF), fontSize = 11.sp
+                    )
                 }
             }
         }
@@ -171,25 +188,19 @@ private fun ForgeViewport(
             drawLine(Color(0x223D6B88), a, b, 1f)
             drawLine(Color(0x223D6B88), c, d, 1f)
         }
-        data class Face(val points: List<Offset>, val depth: Float, val color: Color)
-        val faces = mutableListOf<Face>()
-        val local = listOf(
-            floatArrayOf(-1f,-1f,-1f), floatArrayOf(1f,-1f,-1f), floatArrayOf(1f,1f,-1f), floatArrayOf(-1f,1f,-1f),
-            floatArrayOf(-1f,-1f,1f), floatArrayOf(1f,-1f,1f), floatArrayOf(1f,1f,1f), floatArrayOf(-1f,1f,1f)
-        )
-        val quads = listOf(listOf(0,1,2,3), listOf(4,7,6,5), listOf(0,4,5,1), listOf(1,5,6,2), listOf(2,6,7,3), listOf(4,0,3,7))
+        val faces = mutableListOf<ForgeFace>()
         objects.forEach { part ->
             val color = when (part.region.lowercase()) {
                 "head", "face_detail" -> Color(0xFFFFC5A8)
                 "limb" -> Color(0xFF7BB7D8)
                 else -> Color(0xFF55D6FF)
             }
-            val pts = local.map { v -> project(part.x + v[0] * part.sx, part.y + v[1] * part.sy, part.z + v[2] * part.sz) }
-            quads.forEachIndexed { index, q ->
+            val pts = FORGE_CUBE_VERTICES.map { v -> project(part.x + v[0] * part.sx, part.y + v[1] * part.sy, part.z + v[2] * part.sz) }
+            FORGE_CUBE_FACES.forEachIndexed { index, q ->
                 val p = q.map { pts[it].first }
                 val depth = q.map { pts[it].second }.average().toFloat()
                 val shade = when (index) { 0, 1 -> 0.72f; 2, 3 -> 1f; else -> 0.84f }
-                faces += Face(p, depth, Color(color.red * shade, color.green * shade, color.blue * shade, 0.94f))
+                faces += ForgeFace(p, depth, Color(color.red * shade, color.green * shade, color.blue * shade, 0.94f))
             }
         }
         faces.sortedBy { it.depth }.forEach { face ->
