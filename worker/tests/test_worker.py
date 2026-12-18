@@ -520,3 +520,49 @@ def test_swarm_task_lock_registry_is_cleaned_after_concurrent_duplicate_runs(tmp
     assert task["task_id"] not in runtime._task_locks
     messages = runtime.messages(task["task_id"])
     assert len(messages) == len(task["subtasks"]) + 1
+
+
+
+def test_swarm_world_memory_is_shared_persistent_and_bounded_by_validation(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    first = runtime.record_world_fact(
+        "geometry", "observation", "Main torso blockout occupies the central region.",
+        task_id="task-123", entity_id="torso", confidence=0.9
+    )
+    second = runtime.record_world_fact(
+        "design", "constraint", "Keep the silhouette narrow from the side view.",
+        entity_id="character-root"
+    )
+    state = runtime.world_state()
+    assert state["world_id"] == "main"
+    assert state["version"] == 3
+    assert [row["fact_id"] for row in state["facts"]] == [first["fact_id"], second["fact_id"]]
+
+    restored = SwarmRuntime(tmp_path).world_state()
+    assert restored["facts"] == state["facts"]
+    with pytest.raises(ValueError, match="Unsupported"):
+        runtime.record_world_fact("geometry", "unknown", "Bad fact")
+    with pytest.raises(ValueError, match="1 to 1000"):
+        runtime.record_world_fact("geometry", "observation", " ")
+    with pytest.raises(KeyError, match="Agent"):
+        runtime.record_world_fact("unknown-agent", "observation", "Bad agent")
+
+
+def test_swarm_world_memory_api_shares_facts_between_agents():
+    response = client.post("/api/v1/swarm/world/facts", json={
+        "agent_id": "geometry", "kind": "artifact",
+        "content": "GLB blockout exported to outputs/scene.glb",
+        "task_id": "task-api", "entity_id": "scene-root", "confidence": 1.0
+    })
+    assert response.status_code == 200
+    fact = response.json()
+    world = client.get("/api/v1/swarm/world")
+    assert world.status_code == 200
+    assert world.json()["facts"][-1]["fact_id"] == fact["fact_id"]
+    assert world.json()["facts"][-1]["agent_id"] == "geometry"
+    invalid = client.post("/api/v1/swarm/world/facts", json={
+        "agent_id": "geometry", "kind": "invented", "content": "Invalid fact"
+    })
+    assert invalid.status_code == 400
