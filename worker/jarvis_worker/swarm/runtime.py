@@ -189,6 +189,32 @@ class SwarmRuntime:
         with self._task_guard(task_id):
             return self._run_task_locked(task_id)
 
+    def retry_task(self, task_id: str) -> dict[str, Any]:
+        with self._task_guard(task_id):
+            task = self.store.get_task(task_id)
+            if not task:
+                raise KeyError("Task not found")
+            if task.get("status") != "blocked":
+                raise ValueError("Only blocked tasks can be retried")
+            retry_count = task.get("retry_count", 0)
+            if isinstance(retry_count, bool) or not isinstance(retry_count, int) or retry_count < 0:
+                raise ValueError("Invalid task retry counter")
+            if retry_count >= 3:
+                raise ValueError("Task retry limit reached (3)")
+            task["retry_count"] = retry_count + 1
+            task["status"] = "queued"
+            for item in task.get("subtasks", []):
+                if item.get("status") == "blocked":
+                    item["status"] = "pending"
+                    item["result"] = None
+            task["updated_at"] = int(time.time())
+            self.store.save_task(task)
+            self.store.add_message(
+                task_id, "orchestrator", "team",
+                f"Retry {task['retry_count']} of 3 started; completed agents will be preserved."
+            )
+            return self._run_task_locked(task_id)
+
     def _run_task_locked(self, task_id: str) -> dict[str, Any]:
         task = self.store.get_task(task_id)
         if not task:

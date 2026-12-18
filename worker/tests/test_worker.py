@@ -569,6 +569,75 @@ def test_swarm_world_memory_api_shares_facts_between_agents():
 
 
 
+def test_swarm_retry_recovers_failed_agents_without_repeating_completed_work(tmp_path, monkeypatch):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    task = runtime.create_task("Build a character with rig")
+    original = runtime._offline_work
+    calls = {"geometry": 0, "design": 0}
+
+    def fail_once(agent_id, goal, task_data):
+        if agent_id == "geometry":
+            calls["geometry"] += 1
+            if calls["geometry"] == 1:
+                raise RuntimeError("temporary geometry failure")
+        if agent_id == "design":
+            calls["design"] += 1
+        return original(agent_id, goal, task_data)
+
+    monkeypatch.setattr(runtime, "_offline_work", fail_once)
+    first = runtime.run_task(task["task_id"])
+    assert first["status"] == "blocked"
+    assert next(row for row in first["subtasks"] if row["agent_id"] == "geometry")["status"] == "blocked"
+
+    recovered = runtime.retry_task(task["task_id"])
+    assert recovered["status"] == "review"
+    assert recovered["retry_count"] == 1
+    assert calls["geometry"] == 2
+    assert calls["design"] == 1
+
+
+def test_swarm_retry_limit_and_state_validation(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    task = runtime.create_task("Build a character")
+    with pytest.raises(ValueError, match="Only blocked tasks"):
+        runtime.retry_task(task["task_id"])
+    task["status"] = "blocked"
+    task["retry_count"] = 3
+    runtime.store.save_task(task)
+    with pytest.raises(ValueError, match="retry limit"):
+        runtime.retry_task(task["task_id"])
+
+
+def test_swarm_retry_api_recovers_blocked_task():
+    task = client.post("/api/v1/swarm/tasks", json={"goal": "Build a character"})
+    task_id = task.json()["task_id"]
+    from jarvis_worker.main import SWARM
+    from unittest.mock import patch
+    original = SWARM._offline_work
+    attempts = {"geometry": 0}
+
+    def fail_once(agent_id, goal, task_data):
+        if agent_id == "geometry":
+            attempts["geometry"] += 1
+            if attempts["geometry"] == 1:
+                raise RuntimeError("temporary failure")
+        return original(agent_id, goal, task_data)
+
+    with patch.object(SWARM, "_offline_work", side_effect=fail_once):
+        first = client.post(f"/api/v1/swarm/tasks/{task_id}/run")
+        assert first.status_code == 200
+        assert first.json()["status"] == "blocked"
+        retry = client.post(f"/api/v1/swarm/tasks/{task_id}/retry")
+    assert retry.status_code == 200
+    assert retry.json()["status"] == "review"
+    missing = client.post("/api/v1/swarm/tasks/missing/retry")
+    assert missing.status_code == 404
+
+
 def test_swarm_agent_lifecycle_persists_and_enforces_safe_transitions(tmp_path):
     from jarvis_worker.swarm.runtime import SwarmRuntime
 

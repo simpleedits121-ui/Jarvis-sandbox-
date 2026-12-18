@@ -491,6 +491,16 @@ def swarm_get_task(task_id: str, authorization: str | None = Header(default=None
         raise HTTPException(404, "Swarm task not found.")
     return task
 
+@app.post("/api/v1/swarm/tasks/{task_id}/retry")
+def swarm_retry_task(task_id: str, authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        return SWARM.retry_task(task_id)
+    except KeyError:
+        raise HTTPException(404, "Swarm task not found.")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
 @app.post("/api/v1/swarm/tasks/{task_id}/run")
 def swarm_run_task(task_id: str, authorization: str | None = Header(default=None)):
     auth(authorization)
