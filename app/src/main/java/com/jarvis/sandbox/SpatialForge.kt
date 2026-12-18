@@ -204,7 +204,7 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
                     Box(Modifier.fillMaxWidth().height(270.dp)) {
                         key(modelPath) {
                             SceneView(modifier = Modifier.fillMaxSize()) {
-                                rememberModelInstance(modelLoader, "file://$modelPath")?.let { instance ->
+                                rememberModelInstance(modelLoader, fileLocation = "file://$modelPath")?.let { instance ->
                                     ModelNode(modelInstance = instance, scaleToUnits = 1.0f)
                                 }
                             }

@@ -282,7 +282,7 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
             roomAnchor?.let { anchor ->
                 AnchorNode(anchor = anchor) {
                     localModelPath?.let { path ->
-                        rememberModelInstance(modelLoader, "file://$path")?.let { instance ->
+                        rememberModelInstance(modelLoader, fileLocation = "file://$path")?.let { instance ->
                             ModelNode(
                                 modelInstance = instance,
                                 scaleToUnits = 0.7f,
