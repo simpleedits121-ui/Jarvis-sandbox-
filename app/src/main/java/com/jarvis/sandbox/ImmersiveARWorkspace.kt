@@ -98,10 +98,20 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
     }
 
     val latestRoomAnchor = rememberUpdatedState(roomAnchor)
+    val detectorDisposed = remember { AtomicBoolean(false) }
     DisposableEffect(Unit) {
         onDispose {
-            landmarkerState.value?.close()
-            worker.shutdownNow()
+            // Stop accepting new work, then release the detector on the same
+            // single-thread executor that performs inference. This serializes
+            // close() after any in-flight detect() call instead of racing native
+            // MediaPipe state from the UI thread.
+            detectorDisposed.set(true)
+            runCatching {
+                worker.execute {
+                    runCatching { landmarkerState.value?.close() }
+                }
+            }
+            worker.shutdown()
             latestRoomAnchor.value?.detach()
         }
     }
