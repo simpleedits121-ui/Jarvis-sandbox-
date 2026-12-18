@@ -64,6 +64,38 @@ class SwarmStore:
             return {"agent_id": agent_id, "entries": []}
         return self._read(self.memory_dir / f"{agent_id}.json") or {"agent_id": agent_id, "entries": []}
 
+    def get_world_state(self) -> dict[str, Any]:
+        """Return the bounded shared world ledger used by every swarm agent."""
+        with self._lock:
+            value = self._read(self.root / "world.json") or {
+                "world_id": "main", "version": 1, "updated_at": 0, "facts": []
+            }
+            facts = value.get("facts", [])
+            if not isinstance(facts, list):
+                value["facts"] = []
+            else:
+                value["facts"] = facts[-200:]
+            return value
+
+    def add_world_fact(self, fact: dict[str, Any]) -> dict[str, Any]:
+        """Append one shared observation without replacing other agents' knowledge."""
+        with self._lock:
+            path = self.root / "world.json"
+            current = self._read(path) or {
+                "world_id": "main", "version": 1, "updated_at": 0, "facts": []
+            }
+            facts = current.get("facts", [])
+            if not isinstance(facts, list):
+                facts = []
+            if any(isinstance(row, dict) and row.get("fact_id") == fact.get("fact_id") for row in facts):
+                return next(row for row in facts if isinstance(row, dict) and row.get("fact_id") == fact.get("fact_id"))
+            facts.append(fact)
+            current["facts"] = facts[-200:]
+            current["version"] = max(1, int(current.get("version", 1))) + 1
+            current["updated_at"] = fact["created_at"]
+            self._write(path, current)
+            return fact
+
     def add_message(self, task_id: str, sender: str, recipient: str, content: str) -> dict[str, Any]:
         if Path(task_id).name != task_id:
             raise ValueError("Invalid task id")
