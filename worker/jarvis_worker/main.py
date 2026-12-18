@@ -300,7 +300,7 @@ def get_3d_output(job_id: str, filename: str, authorization: str | None = Header
 from .agent import (
     AgentChatRequest, AgentConfigRequest, ApprovalRequest, handle_chat,
     load_config, public_config, save_config, pending_dir, list_approvals,
-    run_approved_action,
+    run_approved_action, probe_local_models,
 )
 
 @app.get("/api/v1/agent/config")
@@ -323,6 +323,15 @@ def update_agent_config(req: AgentConfigRequest, authorization: str | None = Hea
         config["remote_api_key"] = req.remote_api_key.strip()
     save_config(APP_ROOT, config)
     return public_config(config)
+
+@app.get("/api/v1/agent/local-models")
+async def discover_agent_local_models(authorization: str | None = Header(default=None)):
+    auth(authorization)
+    config = load_config(APP_ROOT)
+    try:
+        return await probe_local_models(config.get("local_base_url", ""))
+    except (httpx.HTTPError, ValueError, TypeError) as exc:
+        return {"available": False, "models": [], "count": 0, "error": type(exc).__name__}
 
 @app.post("/api/v1/agent/chat")
 async def agent_chat(req: AgentChatRequest, authorization: str | None = Header(default=None)):

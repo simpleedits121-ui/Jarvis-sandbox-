@@ -36,6 +36,8 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var localBase by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("http://127.0.0.1:8080/v1") }
     var localModel by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var detectedModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var modelProbeStatus by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Local server not tested yet.") }
     var configOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
     var configStatus by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Worker not checked. Start the Termux worker first.") }
     var busy by remember { mutableStateOf(false) }
@@ -144,6 +146,36 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
                 busy = false
             }
             if (requestScope.isActive) refreshApprovals()
+        }
+    }
+
+    fun discoverLocalModels() {
+        if (busy) return
+        busy = true
+        modelProbeStatus = "Checking the local OpenAI-compatible /models endpoint…"
+        val base = workerUrl
+        val token = workerToken
+        thread {
+            val result = runCatching {
+                agentHttp(base, "/api/v1/agent/local-models", token, "GET", requestScope = requestScope)
+            }
+            requestScope.post(mainHandler) {
+                result.onSuccess { json ->
+                    val available = json.optBoolean("available", false)
+                    val array = json.optJSONArray("models")
+                    detectedModels = if (array == null) emptyList() else
+                        (0 until minOf(array.length(), 100)).mapNotNull { i ->
+                            array.optString(i).takeIf { it.isNotBlank() }
+                        }
+                    modelProbeStatus = if (available) {
+                        "Local server reachable • ${detectedModels.size} model IDs discovered"
+                    } else {
+                        "Local server unavailable • no cloud fallback • ${json.optString("error", "connection failed")}"
+                    }
+                    if (localModel.isBlank() && detectedModels.size == 1) localModel = detectedModels.first()
+                }.onFailure { modelProbeStatus = "Discovery failed: ${it.message}" }
+                busy = false
+            }
         }
     }
 
@@ -270,7 +302,16 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     Text("LOCAL MODEL (GGUF SERVER)", color = Color(0xFF55D6FF), fontWeight = FontWeight.Bold, fontSize = 11.sp)
                     OutlinedTextField(localBase, { localBase = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Local OpenAI-compatible URL") }, singleLine = true)
-                    OutlinedTextField(localModel, { localModel = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Local model ID") }, supportingText = { Text("Example: the model name reported by your llama.cpp server") }, singleLine = true)
+                    OutlinedTextField(localModel, { localModel = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Local model ID") }, supportingText = { Text("Choose a discovered model or enter the ID reported by llama.cpp") }, singleLine = true)
+                    OutlinedButton(onClick = { discoverLocalModels() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Default.Refresh, null); Spacer(Modifier.width(7.dp)); Text("Discover local models")
+                    }
+                    Text(modelProbeStatus, color = Color(0xFFB7C6D8), fontSize = 10.sp)
+                    detectedModels.take(8).forEach { modelId ->
+                        TextButton(onClick = { localModel = modelId }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (localModel == modelId) "✓  $modelId" else modelId, color = Color(0xFF55D6FF))
+                        }
+                    }
                     Text("100% local mode: this app does not send prompts or files to cloud AI services.", color = Color(0xFF91A4BC), fontSize = 10.sp)
                     Button(onClick = { saveConfig() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Save local model settings") }
                 }

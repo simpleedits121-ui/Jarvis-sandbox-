@@ -315,3 +315,25 @@ async def handle_chat(root: Path, request: AgentChatRequest) -> dict[str, Any]:
     fallback = deterministic_fallback(root, request.message)
     fallback["fallback_errors"] = errors
     return fallback
+
+
+async def probe_local_models(base_url: str) -> dict[str, Any]:
+    """Discover model IDs from an OpenAI-compatible local inference server."""
+    base = (base_url or "").strip().rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        raise ValueError("Local model URL must use http:// or https://")
+    endpoint = base if base.endswith("/models") else base + "/models"
+    timeout = httpx.Timeout(6.0, connect=2.0)
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        response = await client.get(endpoint)
+        response.raise_for_status()
+        payload = response.json()
+    rows = payload.get("data", []) if isinstance(payload, dict) else []
+    models = []
+    if isinstance(rows, list):
+        for row in rows[:100]:
+            if isinstance(row, dict):
+                model_id = row.get("id")
+                if isinstance(model_id, str) and model_id.strip():
+                    models.append(model_id.strip()[:200])
+    return {"available": True, "models": models, "count": len(models)}

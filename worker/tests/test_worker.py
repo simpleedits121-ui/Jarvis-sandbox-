@@ -383,3 +383,27 @@ def test_spatial_export_supports_all_primitive_types(tmp_path):
     assert len(document["nodes"]) == len(ALLOWED_TYPES)
     assert len(document["meshes"]) == len(ALLOWED_TYPES)
     assert all(node.get("rotation") and node.get("scale") for node in document["nodes"])
+
+
+def test_local_model_discovery_api_returns_model_ids(monkeypatch):
+    async def fake_probe(base_url):
+        assert base_url == "http://127.0.0.1:8080/v1"
+        return {"available": True, "models": ["qwen-local", "llama-local"], "count": 2}
+
+    monkeypatch.setattr("jarvis_worker.main.probe_local_models", fake_probe)
+    response = client.get("/api/v1/agent/local-models")
+    assert response.status_code == 200
+    assert response.json()["available"] is True
+    assert response.json()["models"] == ["qwen-local", "llama-local"]
+
+
+def test_local_model_discovery_api_reports_unavailable_without_cloud_fallback(monkeypatch):
+    async def fail_probe(base_url):
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr("jarvis_worker.main.probe_local_models", fail_probe)
+    response = client.get("/api/v1/agent/local-models")
+    assert response.status_code == 200
+    assert response.json()["available"] is False
+    assert response.json()["models"] == []
+    assert response.json()["error"] == "ConnectError"
