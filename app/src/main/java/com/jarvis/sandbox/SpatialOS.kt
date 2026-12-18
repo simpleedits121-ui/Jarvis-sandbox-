@@ -237,7 +237,7 @@ fun TouchSpatialWorkspace(
                         Icon(Icons.Default.Add, "Open application module", tint = SpatialAccent)
                     }
                     DropdownMenu(expanded = moduleMenuExpanded, onDismissRequest = { moduleMenuExpanded = false }) {
-                        listOf("Agent", "Swarm", "Spatial Forge", "Files", "File detail", "Terminal", "3D Lab", "Bridge").forEach { module ->
+                        listOf("Apps", "Agent", "Swarm", "Spatial Forge", "Files", "File detail", "Terminal", "3D Lab", "Bridge").forEach { module ->
                             DropdownMenuItem(text = { Text(module) }, onClick = {
                                 moduleMenuExpanded = false
                                 openModule(module)

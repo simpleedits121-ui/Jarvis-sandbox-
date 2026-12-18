@@ -218,6 +218,7 @@ fun SandboxApp(workspace: File) {
             Box(if (page == "Spatial OS") Modifier.fillMaxSize() else Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
                 when(page) {
                     "Home" -> HomeScreen(workspace, refresh, onNavigate = { page = it })
+                    "Apps" -> InstalledAppsScreen()
                     "Files" -> FilesScreen(workspace, refresh, onImport = {
                         importLauncher.launch(arrayOf("*/*"))
                     }, onSelect = { selectedFile = it; page = "File detail" })
@@ -245,6 +246,7 @@ fun SandboxApp(workspace: File) {
                         onOpenModule = { destination -> page = destination },
                         renderModule = { module ->
                             when (module) {
+                                "Apps" -> InstalledAppsScreen()
                                 "Agent" -> AgentScreen(workerUrl = workerUrl, workerToken = workerToken)
                                 "Swarm" -> SwarmDashboard(workerUrl = workerUrl, workerToken = workerToken)
                                 "Spatial Forge" -> SpatialForgeScreen(workerUrl = workerUrl, workerToken = workerToken)
@@ -380,7 +382,8 @@ fun HomeScreen(workspace: File, refresh: Int, onNavigate: (String) -> Unit) {
         Triple("3D Lab", "Create in 3D", Icons.Default.ViewInAr),
         Triple("Spatial", "Spatial canvas", Icons.Default.Hub),
         Triple("Files", "Private library", Icons.Default.Folder),
-        Triple("Terminal", "Developer console", Icons.Default.Terminal)
+        Triple("Terminal", "Developer console", Icons.Default.Terminal),
+        Triple("Apps", "Installed Android apps", Icons.Default.Apps)
     )
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
