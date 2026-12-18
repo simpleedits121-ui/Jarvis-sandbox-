@@ -101,3 +101,8 @@ Independent specialists now execute concurrently. The batch endpoint `POST /api/
 ## Spatial Forge GLB export
 
 The Spatial Forge can export its local scene at `GET /api/v1/spatial/export/glb`. The exporter writes a glTF 2.0 binary (GLB) containing the supported primitive meshes, per-object transforms, vertex normals and PBR base-colour/roughness values. Export is local and does not require an image-to-3D provider. Capsule geometry is a lightweight procedural approximation; UV texture maps and advanced sculpted topology remain future work.
+
+
+## Spatial Forge manual editing
+
+The Forge now includes a local primitive palette for cube, sphere, cylinder, capsule and plane objects. Select a scene component to nudge it along the X/Y/Z axes or delete it. Changes persist through the spatial scene API and can be exported to GLB.

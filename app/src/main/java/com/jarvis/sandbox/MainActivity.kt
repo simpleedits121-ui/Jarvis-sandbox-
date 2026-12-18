@@ -468,7 +468,7 @@ fun HomeScreen(workspace: File, refresh: Int, onNavigate: (String) -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("YOUR STUDIO", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.2.sp)
                     Spacer(Modifier.weight(1f))
-                    Text("6 SPACES", color = Muted, fontSize = 9.sp, letterSpacing = 1.2.sp)
+                    Text("7 SPACES", color = Muted, fontSize = 9.sp, letterSpacing = 1.2.sp)
                 }
                 androidx.compose.foundation.lazy.LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
