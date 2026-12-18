@@ -74,9 +74,14 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
             restore = { raw ->
                 mutableStateListOf<AgentApproval>().apply {
                     val array = JSONArray(raw)
-                    for (i in 0 until array.length()) {
+                    val start = (array.length() - 30).coerceAtLeast(0)
+                    for (i in start until array.length()) {
                         val item = array.optJSONObject(i) ?: continue
-                        add(AgentApproval(item.optString("id"), item.optString("action"), item.optString("reason")))
+                        add(AgentApproval(
+                            item.optString("id").take(160),
+                            item.optString("action").take(500),
+                            item.optString("reason").take(2000)
+                        ))
                     }
                 }
             }
@@ -87,6 +92,17 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
     fun appendMessage(line: AgentChatLine) {
         messages.add(line.copy(content = line.content.take(6000)))
         while (messages.size > 60) messages.removeAt(0)
+    }
+
+    // Keep pending-approval UI and saved instance state bounded in long sessions.
+    fun appendApproval(approval: AgentApproval) {
+        approvals.removeAll { it.id == approval.id }
+        approvals.add(approval.copy(
+            id = approval.id.take(160),
+            action = approval.action.take(500),
+            reason = approval.reason.take(2000)
+        ))
+        while (approvals.size > 30) approvals.removeAt(0)
     }
 
     fun refreshApprovals() {
@@ -102,7 +118,11 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
                 result.getOrNull()?.optJSONArray("approvals")?.let { array ->
                     for (i in 0 until array.length()) {
                         val item = array.optJSONObject(i) ?: continue
-                        approvals.add(AgentApproval(item.optString("approval_id"), item.optString("action"), item.optString("reason")))
+                        appendApproval(AgentApproval(
+                            item.optString("approval_id"),
+                            item.optString("action"),
+                            item.optString("reason")
+                        ))
                     }
                 }
             }
@@ -173,8 +193,12 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
                             val action = actions.optJSONObject(i) ?: continue
                             actionLines.add(action.optString("result", action.toString()))
                             val pending = action.optJSONObject("pending_approval")
-                            if (pending != null) approvals.add(
-                                AgentApproval(pending.optString("approval_id"), pending.optString("action"), pending.optString("reason"))
+                            if (pending != null) appendApproval(
+                                AgentApproval(
+                                    pending.optString("approval_id"),
+                                    pending.optString("action"),
+                                    pending.optString("reason")
+                                )
                             )
                         }
                     }
