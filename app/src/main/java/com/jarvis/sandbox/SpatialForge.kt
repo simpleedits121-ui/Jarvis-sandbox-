@@ -186,11 +186,17 @@ private fun ForgeViewport(
         val cx = size.width / 2f
         val cy = size.height * 0.53f
         val unit = (size.height / 3.8f) * zoom
+        // Rotation terms are constant for the whole frame; calculate them once
+        // rather than repeating trigonometry for every vertex and grid endpoint.
+        val cosYaw = cos(yaw)
+        val sinYaw = sin(yaw)
+        val cosPitch = cos(pitch)
+        val sinPitch = sin(pitch)
         fun project(x0: Float, y0: Float, z0: Float): Pair<Offset, Float> {
-            val x = x0 * cos(yaw) - z0 * sin(yaw)
-            val z = x0 * sin(yaw) + z0 * cos(yaw)
-            val y = y0 * cos(pitch) - z * sin(pitch)
-            val depth = y0 * sin(pitch) + z * cos(pitch)
+            val x = x0 * cosYaw - z0 * sinYaw
+            val z = x0 * sinYaw + z0 * cosYaw
+            val y = y0 * cosPitch - z * sinPitch
+            val depth = y0 * sinPitch + z * cosPitch
             val perspective = (4.8f / (4.8f + depth * 0.12f)).coerceIn(0.72f, 1.3f)
             return Offset(cx + x * unit * perspective, cy - y * unit * perspective) to depth
         }
@@ -215,10 +221,10 @@ private fun ForgeViewport(
                 val worldX = part.x + vertex[0] * part.sx
                 val worldY = part.y + vertex[1] * part.sy
                 val worldZ = part.z + vertex[2] * part.sz
-                val rotatedX = worldX * cos(yaw) - worldZ * sin(yaw)
-                val rotatedZ = worldX * sin(yaw) + worldZ * cos(yaw)
-                val rotatedY = worldY * cos(pitch) - rotatedZ * sin(pitch)
-                val depth = worldY * sin(pitch) + rotatedZ * cos(pitch)
+                val rotatedX = worldX * cosYaw - worldZ * sinYaw
+                val rotatedZ = worldX * sinYaw + worldZ * cosYaw
+                val rotatedY = worldY * cosPitch - rotatedZ * sinPitch
+                val depth = worldY * sinPitch + rotatedZ * cosPitch
                 val perspective = (4.8f / (4.8f + depth * 0.12f)).coerceIn(0.72f, 1.3f)
                 projectedX[vertexIndex] = cx + rotatedX * unit * perspective
                 projectedY[vertexIndex] = cy - rotatedY * unit * perspective
