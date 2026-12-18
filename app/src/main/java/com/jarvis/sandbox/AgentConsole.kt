@@ -31,7 +31,8 @@ private data class AgentApproval(val id: String, val action: String, val reason:
 
 @Composable
 fun AgentScreen(workerUrl: String, workerToken: String) {
-    DisposableEffect(Unit) { onDispose { cancelWorkerRequests() } }
+    val requestScope = remember { WorkerRequestScope() }
+    DisposableEffect(requestScope) { onDispose { requestScope.cancel() } }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var localBase by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("http://127.0.0.1:8080/v1") }
     var localModel by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
