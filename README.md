@@ -124,3 +124,6 @@ When a local GGUF/OpenAI-compatible model is configured, NanoSwarm sends the com
 ## Room-anchored GLB in Immersive AR
 
 When a Spatial Forge GLB exists in the private workspace, Immersive AR loads it into the first tracked horizontal plane anchor using SceneView/Filament. The model node is editable with touch transforms and supports embedded animation playback. Without an exported GLB, the AR workspace remains available with its room-anchored JARVIS panels and hand-tracking controls.
+
+
+Immersive AR also has an explicit hand-control mode: pinch movement translates the anchored GLB and two-hand span changes its scale. The toggle keeps the existing hand-selectable JARVIS panels as the default interaction, and SceneView touch gestures remain available for model rotation and editing.
