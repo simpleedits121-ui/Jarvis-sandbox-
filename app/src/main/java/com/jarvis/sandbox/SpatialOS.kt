@@ -260,10 +260,14 @@ fun TouchSpatialWorkspace(
                         // overflow on narrow phones and short landscape workspaces.
                         val width = (maxWidthDp * 0.92f).coerceAtMost(520.dp).coerceAtLeast(1.dp)
                         val panelHeight = (maxHeightDp * 0.82f).coerceAtMost(620.dp).coerceAtLeast(1.dp)
+                        // A window cannot be scaled beyond the current viewport. Clamp
+                        // restored scale values too, since screen orientation may change.
+                        val maxScale = minOf(1.18f, maxWidthDp.value / width.value, maxHeightDp.value / panelHeight.value).coerceAtLeast(0.82f)
+                        val effectiveScale = panel.scale.coerceAtMost(maxScale)
                         // graphicsLayer scales around the card centre. Reserve half
                         // of any scale overflow on each edge so transformed windows stay visible.
-                        val scaleOverflowX = width * ((panel.scale - 1f).coerceAtLeast(0f) / 2f)
-                        val scaleOverflowY = panelHeight * ((panel.scale - 1f).coerceAtLeast(0f) / 2f)
+                        val scaleOverflowX = width * ((effectiveScale - 1f).coerceAtLeast(0f) / 2f)
+                        val scaleOverflowY = panelHeight * ((effectiveScale - 1f).coerceAtLeast(0f) / 2f)
                         val minPanelX = scaleOverflowX.value
                         val minPanelY = scaleOverflowY.value
                         val maxPanelX = (maxWidthDp - width - scaleOverflowX).coerceAtLeast(0.dp).value
@@ -277,8 +281,8 @@ fun TouchSpatialWorkspace(
                                 .width(width)
                                 .height(panelHeight)
                                 .graphicsLayer {
-                                    scaleX = panel.scale
-                                    scaleY = panel.scale
+                                    scaleX = effectiveScale
+                                    scaleY = effectiveScale
                                     rotationZ = panel.rotation
                                     shadowElevation = if (panel.id == focused) 6.dp.toPx() else 0f
                                 }
@@ -309,7 +313,10 @@ fun TouchSpatialWorkspace(
                                                     panelHeight.value * ((current.scale - 1f).coerceAtLeast(0f) / 2f),
                                                     (maxHeightDp - panelHeight - panelHeight * ((current.scale - 1f).coerceAtLeast(0f) / 2f)).coerceAtLeast(0.dp).value
                                                 ),
-                                                scale = (current.scale * zoomChange).coerceIn(0.82f, 1.18f),
+                                                scale = (current.scale * zoomChange).coerceIn(
+                                                    0.82f,
+                                                    minOf(1.18f, maxWidthDp.value / width.value, maxHeightDp.value / panelHeight.value).coerceAtLeast(0.82f)
+                                                ),
                                                 rotation = (current.rotation + rotationChange).coerceIn(-18f, 18f)
                                             )
                                         }
