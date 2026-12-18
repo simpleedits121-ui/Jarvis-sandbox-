@@ -132,3 +132,6 @@ Immersive AR also has an explicit hand-control mode: pinch movement translates t
 ## Natural-language to local Spatial Forge scene
 
 Agent chat scene requests now create both the companion Blender project package and a live editable Spatial Forge scene using offline room/lab/workshop/bedroom primitive templates. The local GLB is written into the private workspace and becomes available to the Filament preview and Immersive AR pipeline. This is deterministic procedural blockout generation, not image-to-3D reconstruction or a photoreal neural generator.
+
+
+When a local reasoning model is configured, it may provide a bounded custom object layout (up to 32 validated primitive objects with position, size and base colour). The worker validates every value before mutating the scene. If the model is unavailable or omits a layout, the deterministic room/lab/workshop/bedroom preset remains available.
