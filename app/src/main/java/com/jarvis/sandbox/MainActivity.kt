@@ -227,13 +227,13 @@ fun SandboxApp(workspace: File) {
                         showConfirm = file
                     })
                     "Terminal" -> TerminalScreen(command, { command = it }, output, {
-                        val submitted = command
+                        val submitted = command.take(2000)
                         command = ""
                         ioScope.launch {
                             val result = withContext(Dispatchers.IO) {
                                 runSafeCommand(workspace, submitted)
                             }
-                            output = result
+                            output = result.takeLast(12000)
                             refresh++
                         }
                     })
@@ -620,7 +620,7 @@ fun TerminalScreen(command: String, onCommand: (String) -> Unit, output: String,
             Text(output, Modifier.padding(14.dp), color = Color(0xFFB7F6D2), fontFamily = FontFamily.Monospace, fontSize = 12.sp)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(command, onCommand, modifier = Modifier.weight(1f), label = { Text("Command") }, singleLine = true)
+            OutlinedTextField(command.take(2000), { onCommand(it.take(2000)) }, modifier = Modifier.weight(1f), label = { Text("Command") }, singleLine = true)
             Spacer(Modifier.width(8.dp))
             Button(onClick = onRun) { Icon(Icons.Default.PlayArrow, null) }
         }
