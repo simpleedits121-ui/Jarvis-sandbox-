@@ -253,11 +253,17 @@ fun TouchSpatialWorkspace(
                 orderedPanels.forEach { panel ->
                     key(panel.id) {
                     if (!panel.minimized) {
-                        val width = (maxWidthDp * 0.92f).coerceAtLeast(200.dp).coerceAtMost(520.dp)
-                        val panelHeight = (maxHeightDp * 0.82f).coerceAtLeast(220.dp).coerceAtMost(620.dp)
+                        // Size windows from the actual viewport. Fixed minimums caused
+                        // overflow on narrow phones and short landscape workspaces.
+                        val width = (maxWidthDp * 0.92f).coerceAtMost(520.dp).coerceAtLeast(1.dp)
+                        val panelHeight = (maxHeightDp * 0.82f).coerceAtMost(620.dp).coerceAtLeast(1.dp)
+                        val maxPanelX = (maxWidthDp - width).coerceAtLeast(0.dp).value
+                        val maxPanelY = (maxHeightDp - panelHeight).coerceAtLeast(0.dp).value
+                        val panelX = panel.x.coerceIn(0f, maxPanelX)
+                        val panelY = panel.y.coerceIn(0f, maxPanelY)
                         Card(
                             modifier = Modifier
-                                 .offset(x = panel.x.dp, y = panel.y.dp)
+                                 .offset(x = panelX.dp, y = panelY.dp)
                                 .zIndex(if (panel.id == focused) 1f else 0f)
                                 .width(width)
                                 .height(panelHeight)
