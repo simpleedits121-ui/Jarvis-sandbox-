@@ -61,8 +61,8 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
         if (text.length < 3 || busy) return
         busy = true
         thread {
-            val result = runCatching { agentHttp(workerUrl, "/api/v1/swarm/tasks", workerToken, "POST", JSONObject(, requestScope = requestScope).put("goal", text)) }
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
+            val result = runCatching { agentHttp(workerUrl, "/api/v1/swarm/tasks", workerToken, "POST", JSONObject().put("goal", text), requestScope = requestScope) }
+            requestScope.postMain {
                 result.onSuccess { status = "Task queued • ${it.optString("task_id").take(8)}"; goal = ""; refresh() }
                     .onFailure { status = "Could not create task: ${it.message}"; busy = false }
             }
@@ -74,8 +74,8 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
         busy = true
         forgeStatus = "Generating character meshes locally…"
         thread {
-            val result = runCatching { agentHttp(workerUrl, "/api/v1/character/generate", workerToken, "POST", JSONObject(, requestScope = requestScope).put("character", "rem-inspired")) }
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
+            val result = runCatching { agentHttp(workerUrl, "/api/v1/character/generate", workerToken, "POST", JSONObject().put("character", "rem-inspired"), requestScope = requestScope) }
+            requestScope.postMain {
                 result.onSuccess { json ->
                     val report = json.optJSONObject("report")
                     val files = json.optJSONArray("files")
@@ -98,7 +98,7 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
         busy = true
         thread {
             val result = runCatching { agentHttp(workerUrl, "/api/v1/swarm/tasks/${task.id}/run", workerToken, "POST", requestScope = requestScope) }
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
+            requestScope.postMain {
                 result.onSuccess { json ->
                     val lines = mutableListOf<String>()
                     val subtasks = json.optJSONArray("subtasks")

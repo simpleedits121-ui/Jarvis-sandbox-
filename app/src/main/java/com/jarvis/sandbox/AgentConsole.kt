@@ -107,7 +107,7 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
         val token = workerToken
         thread {
             val result = runCatching { agentHttp(base, "/api/v1/agent/config", token, "GET", requestScope = requestScope) }
-            mainHandler.post {
+            requestScope.post(mainHandler) {
                 result.onSuccess { json ->
                     localBase = json.optString("local_base_url", localBase)
                     localModel = json.optString("local_model", localModel)
@@ -130,7 +130,7 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
                 .put("local_base_url", localUrl)
                 .put("local_model", localId)
             val result = runCatching { agentHttp(base, "/api/v1/agent/config", token, "POST", body, requestScope) }
-            mainHandler.post {
+            requestScope.post(mainHandler) {
                 result.onSuccess { json ->
                     configStatus = "Saved local GGUF settings on this device • no cloud fallback"
                 }.onFailure { configStatus = "Save failed: ${it.message}" }
@@ -154,7 +154,7 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
         thread {
             val body = JSONObject().put("message", prompt).put("history", history)
             val result = runCatching { agentHttp(base, "/api/v1/agent/chat", token, "POST", body, requestScope) }
-            mainHandler.post {
+            requestScope.post(mainHandler) {
                 result.onSuccess { json ->
                     val reply = json.optString("reply", "Task completed.")
                     provider = json.optString("provider", "worker")
@@ -196,7 +196,7 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
         thread {
             val body = JSONObject().put("approved", approved)
             val result = runCatching { agentHttp(base, "/api/v1/agent/approvals/$id", token, "POST", body, requestScope) }
-            mainHandler.post {
+            requestScope.post(mainHandler) {
                 result.onSuccess { json ->
                     messages.add(AgentChatLine("assistant", json.optString("result", if (approved) "Approved." else "Rejected.")))
                     approvals.removeAll { it.id == id }

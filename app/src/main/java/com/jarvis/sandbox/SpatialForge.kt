@@ -100,9 +100,9 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String) {
         status = "Construction workers are building..."
         thread {
             val r = runCatching {
-                agentHttp(workerUrl, "/api/v1/spatial/nano-build", workerToken, "POST", JSONObject(, requestScope = requestScope).put("goal", goal))
+                agentHttp(workerUrl, "/api/v1/spatial/nano-build", workerToken, "POST", JSONObject().put("goal", goal), requestScope = requestScope)
             }
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
+            requestScope.postMain {
                 r.onSuccess { j ->
                     val result = j.optJSONObject("result")
                     status = "Build complete • ${result?.optInt("created", 0)} components created."
