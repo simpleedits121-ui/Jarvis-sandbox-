@@ -23,6 +23,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
 import java.net.URL
+import android.os.Handler
+import android.os.Looper
 import kotlin.concurrent.thread
 import kotlin.math.cos
 import kotlin.math.sin
@@ -59,7 +61,7 @@ private val FORGE_CUBE_FACES = listOf(
 )
 
 @Composable
-fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: () -> Unit) {
+fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((String) -> Unit) -> Unit) {
     val requestScope = remember { WorkerRequestScope() }
     DisposableEffect(requestScope) { onDispose { requestScope.cancel() } }
     var goal by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Construct a Rem-inspired humanoid blockout") }
@@ -162,7 +164,7 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: () -
                 Button(onClick = { build() }, enabled = !busy && goal.length >= 3, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.RocketLaunch, null); Spacer(Modifier.width(7.dp)); Text("Start Nano-Construction")
                 }
-                OutlinedButton(onClick = onExportGlb, enabled = !busy && objects.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { onExportGlb { status = it } }, enabled = !busy && objects.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.FileDownload, null); Spacer(Modifier.width(7.dp)); Text("Export editable GLB")
                 }
                 Text(status, color = Color.White, fontSize = 12.sp)
@@ -300,6 +302,6 @@ fun downloadSpatialGlb(urlText: String, token: String, destination: java.io.File
                 connection.disconnect()
             }
         }.getOrElse { "GLB export failed: ${it.message}" }
-        callback(result)
+        Handler(Looper.getMainLooper()).post { callback(result) }
     }
 }

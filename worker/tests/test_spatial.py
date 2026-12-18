@@ -335,3 +335,25 @@ def test_spatial_export_mesh_winding_matches_vertex_normals():
                 for axis in range(3)
             )
             assert sum(cross[axis] * average[axis] for axis in range(3)) > 0, kind
+
+
+def test_spatial_export_supports_all_primitive_types(tmp_path):
+    import json
+    import struct
+    from jarvis_worker.spatial.export import export_scene, ALLOWED_TYPES
+
+    scene = {"objects": [
+        {"id": str(i), "name": kind, "type": kind, "scale": [0.5, 0.7, 0.5],
+         "transform": {"position": [i, 0, 0], "rotation": [0, 0, 0]},
+         "material": {"base_color": [0.2, 0.4, 0.8, 1], "roughness": 0.4}}
+        for i, kind in enumerate(sorted(ALLOWED_TYPES))
+    ]}
+    target = tmp_path / "all-primitives.glb"
+    report = export_scene(scene, target)
+    data = target.read_bytes()
+    json_length = struct.unpack_from("<I", data, 12)[0]
+    document = json.loads(data[20:20 + json_length].decode().strip())
+    assert report["objects"] == len(ALLOWED_TYPES)
+    assert len(document["nodes"]) == len(ALLOWED_TYPES)
+    assert len(document["meshes"]) == len(ALLOWED_TYPES)
+    assert all(node.get("rotation") and node.get("scale") for node in document["nodes"])

@@ -56,17 +56,18 @@ def _geometry(kind: str) -> tuple[list[tuple[float, float, float]], list[tuple[f
                 b = ring + ((i + 1) % sides)
                 indices.extend((center,a,b) if reverse else (center,b,a))
     else:
-        # UV sphere; capsules currently use the same closed, low-cost base mesh.
-        segments, rings = 20, 12
+        # UV sphere or capsule with a short cylindrical waist between hemispheres.
+        segments, rings = 20, 16 if kind == "capsule" else 12
         for j in range(rings + 1):
             phi = math.pi * j / rings
-            y, radius = math.cos(phi), math.sin(phi)
+            base_y, radius = math.cos(phi), math.sin(phi)
+            offset = (0.5 if base_y >= 0 else -0.5) if kind == "capsule" else 0.0
             for i in range(segments):
                 theta = 2 * math.pi * i / segments
                 x, z = radius * math.cos(theta), radius * math.sin(theta)
-                vertices.append((x,y,z))
-                length = math.sqrt(x*x + y*y + z*z) or 1.0
-                normals.append((x/length,y/length,z/length))
+                vertices.append((x,base_y + offset,z))
+                length = math.sqrt(x*x + base_y*base_y + z*z) or 1.0
+                normals.append((x/length,base_y/length,z/length))
         for j in range(rings):
             for i in range(segments):
                 a = j * segments + i
