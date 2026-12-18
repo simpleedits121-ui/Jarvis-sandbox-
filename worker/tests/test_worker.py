@@ -566,3 +566,62 @@ def test_swarm_world_memory_api_shares_facts_between_agents():
         "agent_id": "geometry", "kind": "invented", "content": "Invalid fact"
     })
     assert invalid.status_code == 400
+
+
+
+def test_swarm_dependency_scheduler_hands_off_shared_world_facts(tmp_path, monkeypatch):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    task = runtime.create_task("Analyze a reference image and build a character with rig")
+    original = runtime._offline_work
+    execution_order = []
+
+    def inspect_dependencies(agent_id, goal, task_data):
+        row = next(item for item in task_data["subtasks"] if item["agent_id"] == agent_id)
+        for dependency in row.get("depends_on", []):
+            dep = next(item for item in task_data["subtasks"] if item["agent_id"] == dependency)
+            assert dep["status"] == "completed"
+        if agent_id in ("geometry", "appearance", "rigging", "quality", "supervisor"):
+            assert row["context_fact_ids"] or task_data.get("shared_world_context") is not None
+        execution_order.append(agent_id)
+        return original(agent_id, goal, task_data)
+
+    monkeypatch.setattr(runtime, "_offline_work", inspect_dependencies)
+    result = runtime.run_task(task["task_id"])
+    assert result["status"] == "review"
+    assert execution_order.index("vision") < execution_order.index("design")
+    assert execution_order.index("design") < execution_order.index("geometry")
+    assert execution_order.index("geometry") < execution_order.index("rigging")
+    assert execution_order.index("quality") < execution_order.index("supervisor")
+    facts = [fact for fact in runtime.world_state()["facts"] if fact.get("task_id") == task["task_id"]]
+    assert {fact["agent_id"] for fact in facts} >= {
+        "vision", "design", "geometry", "appearance", "rigging", "quality", "supervisor"
+    }
+    assert all(fact["kind"] == "progress" for fact in facts)
+
+
+def test_swarm_dependency_failure_blocks_downstream_agents(tmp_path, monkeypatch):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    task = runtime.create_task("Build a character")
+    original = runtime._offline_work
+    started = []
+
+    def fail_design(agent_id, goal, task_data):
+        started.append(agent_id)
+        if agent_id == "design":
+            raise RuntimeError("design unavailable")
+        return original(agent_id, goal, task_data)
+
+    monkeypatch.setattr(runtime, "_offline_work", fail_design)
+    result = runtime.run_task(task["task_id"])
+    statuses = {row["agent_id"]: row["status"] for row in result["subtasks"]}
+    assert statuses["design"] == "blocked"
+    assert statuses["geometry"] == "blocked"
+    assert statuses["appearance"] == "blocked"
+    assert statuses["quality"] == "blocked"
+    assert statuses["supervisor"] == "blocked"
+    assert "geometry" not in started and "appearance" not in started
+    assert result["status"] == "blocked"
