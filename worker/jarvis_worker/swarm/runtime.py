@@ -28,6 +28,18 @@ class SwarmRuntime:
         self._agent_slots = threading.BoundedSemaphore(4)
         # Only one local model inference at a time to avoid multiplying GGUF RAM use.
         self._model_slots = threading.BoundedSemaphore(1)
+        self._agent_lifecycle_lock = threading.RLock()
+        persisted_states = self.store.get_agent_states().get("agents", {})
+        self._agent_states = {
+            agent.agent_id: (
+                persisted_states.get(agent.agent_id, {}).get("status")
+                if isinstance(persisted_states.get(agent.agent_id), dict)
+                and persisted_states.get(agent.agent_id, {}).get("status") in {"paused", "retired"}
+                else "idle"
+            )
+            for agent in AGENTS
+        }
+        self._agent_active_runs = {agent.agent_id: 0 for agent in AGENTS}
 
     @contextmanager
     def _task_guard(self, task_id: str) -> Iterator[None]:
@@ -53,30 +65,86 @@ class SwarmRuntime:
                     else:
                         self._task_locks[task_id] = (lock, current[1] - 1)
 
+    def _begin_agent_work(self, agent_id: str) -> None:
+        with self._agent_lifecycle_lock:
+            status = self._agent_states.get(agent_id)
+            if status is None:
+                raise KeyError("Agent not found")
+            if status in {"paused", "retired"}:
+                raise RuntimeError(f"Agent is {status}")
+            self._agent_active_runs[agent_id] += 1
+
+    def _end_agent_work(self, agent_id: str) -> None:
+        with self._agent_lifecycle_lock:
+            self._agent_active_runs[agent_id] = max(0, self._agent_active_runs[agent_id] - 1)
+
     def _execute_agent_work(self, agent_id: str, goal: str, task: dict[str, Any]) -> str:
-        with self._agent_slots:
-            if agent_id == "supervisor" and self.model_review is not None:
-                reports = [
-                    {"agent_id": str(item.get("agent_id", "")),
-                     "objective": str(item.get("objective", ""))[:300],
-                     "status": str(item.get("status", "")),
-                     "result": str(item.get("result") or "")[:1000]}
-                    for item in task.get("subtasks", [])
-                    if isinstance(item, dict) and item.get("agent_id") != "supervisor"
-                ]
-                try:
-                    with self._model_slots:
-                        review = asyncio.run(self.model_review(goal, reports))
-                    if isinstance(review, str) and review.strip():
-                        return ("Local model review:\n" + review.strip()[:4000]
-                                + "\n\nVisual quality is not verified: no rendered scene or Blender telemetry was supplied.")
-                except Exception as exc:
-                    fallback = self._offline_work(agent_id, goal, task)
-                    return fallback + f" Local model review unavailable ({type(exc).__name__}); deterministic coordination was used."
-            return self._offline_work(agent_id, goal, task)
+        self._begin_agent_work(agent_id)
+        try:
+            with self._agent_slots:
+                if agent_id == "supervisor" and self.model_review is not None:
+                    reports = [
+                        {"agent_id": str(item.get("agent_id", "")),
+                         "objective": str(item.get("objective", ""))[:300],
+                         "status": str(item.get("status", "")),
+                         "result": str(item.get("result") or "")[:1000]}
+                        for item in task.get("subtasks", [])
+                        if isinstance(item, dict) and item.get("agent_id") != "supervisor"
+                    ]
+                    try:
+                        with self._model_slots:
+                            review = asyncio.run(self.model_review(goal, reports))
+                        if isinstance(review, str) and review.strip():
+                            return ("Local model review:\\n" + review.strip()[:4000]
+                                    + "\\n\\nVisual quality is not verified: no rendered scene or Blender telemetry was supplied.")
+                    except Exception as exc:
+                        fallback = self._offline_work(agent_id, goal, task)
+                        return fallback + f" Local model review unavailable ({type(exc).__name__}); deterministic coordination was used."
+                return self._offline_work(agent_id, goal, task)
+        finally:
+            self._end_agent_work(agent_id)
 
     def agents(self) -> list[dict[str, object]]:
-        return public_agents()
+        with self._agent_lifecycle_lock:
+            rows = public_agents()
+            for row in rows:
+                agent_id = str(row["agent_id"])
+                active = self._agent_active_runs[agent_id]
+                row["status"] = "running" if active else self._agent_states[agent_id]
+                row["active_runs"] = active
+            return rows
+
+    def agent_lifecycle(self, agent_id: str) -> dict[str, Any]:
+        if not get_agent(agent_id):
+            raise KeyError("Agent not found")
+        with self._agent_lifecycle_lock:
+            active = self._agent_active_runs[agent_id]
+            return {"agent_id": agent_id,
+                    "status": "running" if active else self._agent_states[agent_id],
+                    "active_runs": active}
+
+    def set_agent_lifecycle(self, agent_id: str, action: str) -> dict[str, Any]:
+        if not get_agent(agent_id):
+            raise KeyError("Agent not found")
+        if action not in {"pause", "resume", "retire", "activate"}:
+            raise ValueError("Unsupported agent lifecycle action")
+        with self._agent_lifecycle_lock:
+            current = self._agent_states[agent_id]
+            active = self._agent_active_runs[agent_id]
+            if active:
+                raise ValueError("Agent has active work; wait for it to finish before changing lifecycle")
+            transitions = {
+                "pause": (("idle",), "paused"),
+                "resume": (("paused",), "idle"),
+                "retire": (("idle", "paused"), "retired"),
+                "activate": (("retired",), "idle"),
+            }
+            allowed, target = transitions[action]
+            if current not in allowed:
+                raise ValueError(f"Cannot {action} an agent in {current} state")
+            self._agent_states[agent_id] = target
+            self.store.set_agent_state(agent_id, target)
+        return self.agent_lifecycle(agent_id)
 
     def create_task(self, goal: str) -> dict[str, Any]:
         goal = goal.strip()
@@ -136,7 +204,8 @@ class SwarmRuntime:
         # starts after every declared prerequisite has completed successfully.
         subtasks = task.get("subtasks", [])
         by_agent = {item.get("agent_id"): item for item in subtasks}
-        pending = list(subtasks)
+        # Preserve successful work when a blocked task is resumed or retried.
+        pending = [item for item in subtasks if item.get("status") != "completed"]
         from concurrent.futures import ThreadPoolExecutor, as_completed
         while pending:
             ready = [
