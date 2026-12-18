@@ -493,3 +493,27 @@ def test_custom_local_scene_spec_rejects_invalid_or_oversized_objects(tmp_path):
     with pytest.raises(ValueError, match="limited to 32"):
         build_spatial_scene(tmp_path, "large", "large", engine, [{}] * 33)
     assert engine.snapshot()["scene"]["objects"] == []
+
+
+def test_swarm_task_lock_registry_is_cleaned_after_concurrent_duplicate_runs(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    task = runtime.create_task("Build a character and validate its geometry")
+    original = runtime._offline_work
+
+    def slightly_slow(agent_id, goal, task_data):
+        time.sleep(0.01)
+        return original(agent_id, goal, task_data)
+
+    runtime._offline_work = slightly_slow
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(runtime.run_task, task["task_id"]) for _ in range(2)]
+        results = [future.result() for future in futures]
+
+    assert all(result["status"] == "review" for result in results)
+    assert task["task_id"] not in runtime._task_locks
+    messages = runtime.messages(task["task_id"])
+    assert len(messages) == len(task["subtasks"]) + 1
