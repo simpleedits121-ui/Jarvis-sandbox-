@@ -4,8 +4,9 @@ import asyncio
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Iterator
 
 from .registry import AGENTS, get_agent, public_agents
 from .store import SwarmStore
@@ -19,22 +20,38 @@ class SwarmRuntime:
         self.store = SwarmStore(workspace)
         self.model_review = model_review
         self._task_locks_guard = threading.Lock()
-        self._task_locks: dict[str, threading.Lock] = {}
+        # Reference-count callers before they wait on a task lock. This lets us
+        # discard idle locks without racing a second caller that is queued.
+        self._task_locks: dict[str, tuple[threading.Lock, int]] = {}
         # Shared budget across simultaneous tasks keeps future model-backed agents
         # from multiplying CPU/memory pressure on the phone.
         self._agent_slots = threading.BoundedSemaphore(4)
         # Only one local model inference at a time to avoid multiplying GGUF RAM use.
         self._model_slots = threading.BoundedSemaphore(1)
 
-    def _task_lock(self, task_id: str) -> threading.Lock:
-        # A task can be submitted by multiple UI refreshes or callers at once.
-        # Share one lock per task so only one execution mutates its state.
+    @contextmanager
+    def _task_guard(self, task_id: str) -> Iterator[None]:
+        # Count both active and waiting callers before acquiring the lock. A
+        # completed task can then release its lock without allowing a queued
+        # caller and a newly-created caller to enter through different locks.
         with self._task_locks_guard:
-            lock = self._task_locks.get(task_id)
-            if lock is None:
-                lock = threading.Lock()
-                self._task_locks[task_id] = lock
-            return lock
+            entry = self._task_locks.get(task_id)
+            lock = entry[0] if entry else threading.Lock()
+            users = entry[1] if entry else 0
+            self._task_locks[task_id] = (lock, users + 1)
+
+        lock.acquire()
+        try:
+            yield
+        finally:
+            lock.release()
+            with self._task_locks_guard:
+                current = self._task_locks.get(task_id)
+                if current is not None and current[0] is lock:
+                    if current[1] <= 1:
+                        self._task_locks.pop(task_id, None)
+                    else:
+                        self._task_locks[task_id] = (lock, current[1] - 1)
 
     def _execute_agent_work(self, agent_id: str, goal: str, task: dict[str, Any]) -> str:
         with self._agent_slots:
@@ -88,7 +105,7 @@ class SwarmRuntime:
         return task
 
     def run_task(self, task_id: str) -> dict[str, Any]:
-        with self._task_lock(task_id):
+        with self._task_guard(task_id):
             return self._run_task_locked(task_id)
 
     def _run_task_locked(self, task_id: str) -> dict[str, Any]:
