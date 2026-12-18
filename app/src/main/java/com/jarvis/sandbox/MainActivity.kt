@@ -92,8 +92,14 @@ fun SandboxApp(workspace: File) {
     val imageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             imageUri = uri
-            imageName = queryName(context.contentResolver, uri) ?: "reference image"
+            imageName = "Reading image details…"
             threeDStatus = "Image selected. Test the worker, then request generation."
+            ioScope.launch {
+                val name = withContext(Dispatchers.IO) {
+                    runCatching { queryName(context.contentResolver, uri) }.getOrNull()
+                }
+                imageName = name ?: "reference image"
+            }
         }
     }
 
@@ -221,9 +227,15 @@ fun SandboxApp(workspace: File) {
                         showConfirm = file
                     })
                     "Terminal" -> TerminalScreen(command, { command = it }, output, {
-                        output = runSafeCommand(workspace, command)
+                        val submitted = command
                         command = ""
-                        refresh++
+                        ioScope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                runSafeCommand(workspace, submitted)
+                            }
+                            output = result
+                            refresh++
+                        }
                     })
                     "Agent" -> AgentScreen(workerUrl = workerUrl, workerToken = workerToken)
                     "Swarm" -> SwarmDashboard(workerUrl = workerUrl, workerToken = workerToken)
@@ -243,9 +255,15 @@ fun SandboxApp(workspace: File) {
                                     onExport = { selectedFile?.let { exportLauncher.launch(it.name) } },
                                     onDelete = { showConfirm = it })
                                 "Terminal" -> TerminalScreen(command, { command = it }, output, {
-                                    output = runSafeCommand(workspace, command)
+                                    val submitted = command
                                     command = ""
-                                    refresh++
+                                    ioScope.launch {
+                                        val result = withContext(Dispatchers.IO) {
+                                            runSafeCommand(workspace, submitted)
+                                        }
+                                        output = result
+                                        refresh++
+                                    }
                                 })
                                 "3D Lab" -> ThreeDLabScreen(
                                     workerUrl = workerUrl,
@@ -519,9 +537,20 @@ fun StatCard(title: String, value: String, modifier: Modifier = Modifier) {
     }
 }
 
+private data class FileEntry(val file: File, val isDirectory: Boolean, val sizeBytes: Long)
+
 @Composable
 fun FilesScreen(workspace: File, refresh: Int, onImport: () -> Unit, onSelect: (File) -> Unit) {
-    val files = remember(refresh) { workspace.listFiles()?.sortedBy { it.name.lowercase() } ?: emptyList() }
+    var files by remember(workspace) { mutableStateOf<List<FileEntry>>(emptyList()) }
+    LaunchedEffect(workspace, refresh) {
+        files = withContext(Dispatchers.IO) {
+            runCatching {
+                workspace.listFiles()?.sortedBy { it.name.lowercase() }?.map { file ->
+                    FileEntry(file, file.isDirectory, if (file.isFile) file.length() else 0L)
+                } ?: emptyList()
+            }.getOrDefault(emptyList())
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -532,14 +561,15 @@ fun FilesScreen(workspace: File, refresh: Int, onImport: () -> Unit, onSelect: (
         }
         if (files.isEmpty()) Text("No files yet. Import a model, image, source file or project archive.", color = Muted)
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(files) { file ->
+            items(files) { entry ->
+                val file = entry.file
                 Card(colors = CardDefaults.cardColors(containerColor = Panel), modifier = Modifier.fillMaxWidth().clickable { onSelect(file) }) {
                     Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(if (file.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, tint = Accent)
+                        Icon(if (entry.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, tint = Accent)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(file.name, fontWeight = FontWeight.Medium)
-                            Text(if (file.isDirectory) "Folder" else "${file.length()} bytes", color = Muted, fontSize = 11.sp)
+                            Text(if (entry.isDirectory) "Folder" else "${entry.sizeBytes} bytes", color = Muted, fontSize = 11.sp)
                         }
                         Icon(Icons.Default.ChevronRight, null, tint = Muted)
                     }
