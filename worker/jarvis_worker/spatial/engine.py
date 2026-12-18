@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 ALLOWED={"cube","sphere","cylinder","capsule","plane"}
+MAX_SCENE_OBJECTS = 512
 
 class SpatialEngine:
     """Local editable scene graph and bounded construction-worker runtime."""
@@ -25,6 +26,10 @@ class SpatialEngine:
         self.scene_path=self.root/"scene.json"
         self.log_path=self.root/"construction.json"
         self.scene=self._load(self.scene_path, {"scene_id":"main","objects":[],"version":1})
+        if not isinstance(self.scene.get("objects"), list):
+            self.scene["objects"] = []
+        else:
+            self.scene["objects"] = self.scene["objects"][-MAX_SCENE_OBJECTS:]
         self.log=self._load(self.log_path, {"events":[]})
     def _load(self,p,default):
         try:
@@ -58,6 +63,8 @@ class SpatialEngine:
                  "scale":[max(.001,min(100,abs(float(x)))) for x in scale],
                  "material":{"base_color":[0.65,0.72,0.82,1],"roughness":0.7},
                  "region":op.get("region","general"),"parent":op.get("parent")}
+            if len(self.scene["objects"]) >= MAX_SCENE_OBJECTS:
+                raise ValueError(f"Scene object limit reached ({MAX_SCENE_OBJECTS})")
             self.scene["objects"].append(obj); self._event(op.get("worker","builder"),"place",f"Placed {typ} {name}",obj["id"])
             self._save(); return obj
         if kind in ("transform","assign_material","rename","delete"):
