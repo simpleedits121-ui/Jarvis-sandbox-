@@ -1,5 +1,6 @@
 import os
 import tempfile
+import pytest
 from fastapi.testclient import TestClient
 
 tmp = tempfile.mkdtemp(prefix="jarvis-worker-test-")
