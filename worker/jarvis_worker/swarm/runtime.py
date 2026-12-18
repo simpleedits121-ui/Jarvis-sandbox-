@@ -43,15 +43,45 @@ class SwarmRuntime:
         }
         self._agent_active_runs = {agent.agent_id: 0 for agent in AGENTS}
 
+    def _read_cpu_load_1m(self) -> float | None:
+        try:
+            with open("/proc/loadavg", "r", encoding="utf-8") as loadavg:
+                return float(loadavg.read().split()[0])
+        except (OSError, ValueError, IndexError):
+            return None
+
+    def _read_thermal_celsius(self) -> float | None:
+        temperatures = []
+        thermal_root = Path("/sys/class/thermal")
+        try:
+            zones = list(thermal_root.glob("thermal_zone*"))
+        except OSError:
+            return None
+        relevant = ("cpu", "gpu", "soc", "package", "skin", "battery")
+        for zone in zones:
+            try:
+                zone_type = (zone / "type").read_text(encoding="utf-8").strip().lower()
+                if not any(token in zone_type for token in relevant):
+                    continue
+                raw = float((zone / "temp").read_text(encoding="utf-8").strip())
+                value = raw / 1000.0 if abs(raw) >= 1000 else raw
+                if 0 < value < 150:
+                    temperatures.append(value)
+            except (OSError, ValueError):
+                continue
+        return max(temperatures) if temperatures else None
+
     def _resource_snapshot(self) -> dict[str, Any]:
         cpu_count = max(1, os.cpu_count() or 1)
         available_memory_mb = None
+        total_memory_mb = None
         try:
             with open("/proc/meminfo", "r", encoding="utf-8") as meminfo:
                 for line in meminfo:
                     if line.startswith("MemAvailable:"):
                         available_memory_mb = int(line.split()[1]) // 1024
-                        break
+                    elif line.startswith("MemTotal:"):
+                        total_memory_mb = int(line.split()[1]) // 1024
         except (OSError, ValueError, IndexError):
             try:
                 available_memory_mb = (
@@ -59,12 +89,44 @@ class SwarmRuntime:
                 ) // (1024 * 1024)
             except (OSError, ValueError, AttributeError):
                 available_memory_mb = None
-        pressured = available_memory_mb is not None and available_memory_mb < 1800
-        agent_limit = 1 if cpu_count < 2 or pressured else 2
+
+        memory_threshold_mb = (
+            max(1200, min(2200, int(total_memory_mb * 0.22)))
+            if total_memory_mb else 1800
+        )
+        memory_pressure = (
+            available_memory_mb is not None
+            and available_memory_mb < memory_threshold_mb
+        )
+        cpu_load_1m = self._read_cpu_load_1m()
+        cpu_load_per_core = cpu_load_1m / cpu_count if cpu_load_1m is not None else None
+        load_pressure = cpu_load_per_core is not None and cpu_load_per_core >= 0.9
+        thermal_celsius = self._read_thermal_celsius()
+        thermal_pressure = thermal_celsius is not None and thermal_celsius >= 75.0
+
+        pressure_reasons = []
+        if memory_pressure:
+            pressure_reasons.append("low_available_memory")
+        if load_pressure:
+            pressure_reasons.append("high_cpu_load")
+        if thermal_pressure:
+            pressure_reasons.append("high_device_temperature")
+        if cpu_count < 2:
+            pressure_reasons.append("single_cpu_core")
+
+        pressured = bool(pressure_reasons)
+        agent_limit = 1 if pressured else 2
         return {
             "cpu_count": cpu_count,
             "available_memory_mb": available_memory_mb,
-            "memory_pressure": pressured,
+            "memory_threshold_mb": memory_threshold_mb,
+            "memory_pressure": memory_pressure,
+            "cpu_load_1m": cpu_load_1m,
+            "cpu_load_per_core": round(cpu_load_per_core, 3) if cpu_load_per_core is not None else None,
+            "load_pressure": load_pressure,
+            "thermal_celsius": round(thermal_celsius, 1) if thermal_celsius is not None else None,
+            "thermal_pressure": thermal_pressure,
+            "pressure_reasons": pressure_reasons,
             "max_agent_concurrency": agent_limit,
             "max_task_concurrency": agent_limit,
         }
