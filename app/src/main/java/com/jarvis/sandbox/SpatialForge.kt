@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -57,7 +58,7 @@ private val FORGE_CUBE_FACES = listOf(
 )
 
 @Composable
-fun SpatialForgeScreen(workerUrl: String, workerToken: String) {
+fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: () -> Unit) {
     val requestScope = remember { WorkerRequestScope() }
     DisposableEffect(requestScope) { onDispose { requestScope.cancel() } }
     var goal by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Construct a Rem-inspired humanoid blockout") }
@@ -159,6 +160,9 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String) {
                 OutlinedTextField(value = goal, onValueChange = { goal = it.take(2000) }, modifier = Modifier.fillMaxWidth(), label = { Text("Construction objective") }, maxLines = 4)
                 Button(onClick = { build() }, enabled = !busy && goal.length >= 3, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.RocketLaunch, null); Spacer(Modifier.width(7.dp)); Text("Start Nano-Construction")
+                }
+                OutlinedButton(onClick = onExportGlb, enabled = !busy && objects.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.FileDownload, null); Spacer(Modifier.width(7.dp)); Text("Export editable GLB")
                 }
                 Text(status, color = Color.White, fontSize = 12.sp)
             }
@@ -269,5 +273,32 @@ private fun ForgeViewport(
         if (objects.isEmpty()) {
             drawCircle(Color(0xFF55D6FF), radius = 5f, center = Offset(cx, cy))
         }
+    }
+}
+
+
+fun downloadSpatialGlb(urlText: String, token: String, destination: java.io.File, callback: (String) -> Unit) {
+    thread {
+        val result = runCatching {
+            val base = urlText.trim().trimEnd('/')
+            val connection = URL("$base/api/v1/spatial/export/glb").openConnection() as java.net.HttpURLConnection
+            connection.connectTimeout = 8000
+            connection.readTimeout = 60000
+            try {
+                if (token.isNotBlank()) connection.setRequestProperty("Authorization", "Bearer $token")
+                val code = connection.responseCode
+                if (code !in 200..299) {
+                    val detail = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    error("HTTP $code: $detail")
+                }
+                val target = java.io.File(destination, "jarvis_spatial_scene.glb").canonicalFile
+                require(target.parentFile == destination.canonicalFile)
+                connection.inputStream.use { input -> target.outputStream().use(input::copyTo) }
+                "Exported ${target.name} • ${target.length()} bytes"
+            } finally {
+                connection.disconnect()
+            }
+        }.getOrElse { "GLB export failed: ${it.message}" }
+        callback(result)
     }
 }

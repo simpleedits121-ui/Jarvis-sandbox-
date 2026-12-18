@@ -271,3 +271,44 @@ def test_demo_build_checks_capacity_before_mutating_scene(tmp_path):
         engine.build_demo("Build")
     assert engine.snapshot()["scene"]["objects"] == before_objects
     assert engine.snapshot()["recent_events"] == before_events
+
+
+def test_spatial_glb_export_contains_editable_objects_and_materials(tmp_path):
+    import json
+    import struct
+    from jarvis_worker.spatial import SpatialEngine
+    from jarvis_worker.spatial.export import export_scene
+
+    engine = SpatialEngine(tmp_path)
+    engine.operation({"operation": "create_primitive", "type": "cube", "name": "Desk",
+                      "parameters": {"size": [1.2, 0.2, 0.6]},
+                      "transform": {"position": [0, 1, 0], "rotation": [0, 15, 0]}})
+    engine.operation({"operation": "create_primitive", "type": "sphere", "name": "Lamp",
+                      "parameters": {"radius": [0.2, 0.2, 0.2]},
+                      "transform": {"position": [0.4, 1.4, 0]}})
+    target = tmp_path / "scene.glb"
+    report = export_scene(engine.snapshot()["scene"], target)
+    data = target.read_bytes()
+    magic, version, total = struct.unpack_from("<III", data, 0)
+    json_length, json_type = struct.unpack_from("<II", data, 12)
+    document = json.loads(data[20:20 + json_length].decode().strip())
+    assert magic == 0x46546C67 and version == 2 and total == len(data)
+    assert json_type == 0x4E4F534A
+    assert report["objects"] == 2
+    assert len(document["nodes"]) == 2
+    assert len(document["meshes"]) == 2
+    assert len(document["materials"]) == 2
+    assert all("POSITION" in mesh["primitives"][0]["attributes"] for mesh in document["meshes"])
+    assert all("NORMAL" in mesh["primitives"][0]["attributes"] for mesh in document["meshes"])
+    assert all("indices" in mesh["primitives"][0] for mesh in document["meshes"])
+
+
+def test_spatial_glb_export_api_returns_binary_model():
+    response = client.post("/api/v1/spatial/operations", json={
+        "operation": "create_primitive", "type": "cube", "name": "ExportCube"
+    })
+    assert response.status_code == 200
+    exported = client.get("/api/v1/spatial/export/glb")
+    assert exported.status_code == 200
+    assert exported.headers["content-type"].startswith("model/gltf-binary")
+    assert exported.content[:4] == b"glTF"

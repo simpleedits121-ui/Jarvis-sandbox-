@@ -396,6 +396,7 @@ def character_download(job_id: str, filename: str, authorization: str | None = H
 # --- JARVIS Swarm v0.4: offline coordination API ---
 from .swarm import SwarmRuntime
 from .spatial import SpatialEngine
+from .spatial.export import export_scene as export_spatial_scene
 
 class SwarmTaskRequest(BaseModel):
     goal: str = Field(min_length=3, max_length=4000)
@@ -505,6 +506,17 @@ def spatial_operation(req: SpatialOperationRequest, authorization: str | None = 
 def spatial_nano_build(req: NanoBuildRequest, authorization: str | None = Header(default=None)):
     auth(authorization)
     return {"ok": True, "mode": "local_geometry_workers", "result": SPATIAL.build_demo(req.goal)}
+
+@app.get("/api/v1/spatial/export/glb")
+def spatial_export_glb(authorization: str | None = Header(default=None)):
+    auth(authorization)
+    out = OUTPUTS / "jarvis_spatial_scene.glb"
+    try:
+        report = export_spatial_scene(SPATIAL.snapshot()["scene"], out)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return FileResponse(out, filename=out.name, media_type="model/gltf-binary",
+                        headers={"X-Jarvis-Object-Count": str(report["objects"])})
 
 @app.get("/api/v1/spatial/export/obj")
 def spatial_export_obj(authorization: str | None = Header(default=None)):
