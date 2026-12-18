@@ -1,6 +1,5 @@
 package com.jarvis.sandbox
 
-import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.border
@@ -43,15 +42,15 @@ fun SpatialOSScreen(onExit: () -> Unit = {}, onOpenModule: (String) -> Unit = {}
     var launcherOffset by remember { mutableStateOf(Offset.Zero) }
 
     Box(Modifier.fillMaxSize().background(Color(0xFF05080E))) {
-        Crossfade(targetState = mode, label = "spatial-mode") { activeMode ->
-            if (activeMode == SpatialMode.TOUCH) {
-                TouchSpatialWorkspace(onOpenModule = onOpenModule, renderModule = renderModule)
-            } else {
-                ImmersiveARWorkspace(
-                    onExit = { mode = SpatialMode.TOUCH },
-                    onOpenModule = onOpenModule
-                )
-            }
+        // Do not crossfade heavyweight camera/AR surfaces: only one spatial
+        // runtime is composed at a time, avoiding overlapping camera + canvas work.
+        if (mode == SpatialMode.TOUCH) {
+            TouchSpatialWorkspace(onOpenModule = onOpenModule, renderModule = renderModule)
+        } else {
+            ImmersiveARWorkspace(
+                onExit = { mode = SpatialMode.TOUCH },
+                onOpenModule = onOpenModule
+            )
         }
 
         if (launcherVisible) {

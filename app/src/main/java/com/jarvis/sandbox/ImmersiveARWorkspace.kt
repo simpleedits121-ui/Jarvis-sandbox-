@@ -115,12 +115,11 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
             planeRenderer = !holographicMode,
             sessionConfiguration = { session, config ->
                 config.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
-                config.depthMode = if (session.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
-                    Config.DepthMode.AUTOMATIC
-                } else {
-                    Config.DepthMode.DISABLED
-                }
-                config.lightEstimationMode = Config.LightEstimationMode.ENVIRONMENTAL_HDR
+                // Plane tracking is sufficient for this workspace's anchors.
+                // Leave depth reconstruction off and use ambient-only lighting to
+                // reduce GPU bandwidth, camera processing and thermal pressure.
+                config.depthMode = Config.DepthMode.DISABLED
+                config.lightEstimationMode = Config.LightEstimationMode.AMBIENT_INTENSITY
             },
             onSessionUpdated = { _, frame ->
                 if (roomAnchor == null && frame.camera.trackingState == TrackingState.TRACKING) {
@@ -143,7 +142,7 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
 
                 val detector = landmarkerState.value
                 val now = SystemClock.elapsedRealtime()
-                if (detector != null && now - lastInference.get() >= 110L &&
+                if (detector != null && now - lastInference.get() >= 160L &&
                     frameBusy.compareAndSet(false, true)
                 ) {
                     val cameraImage = runCatching { frame.acquireCameraImage() }.getOrNull()
@@ -307,7 +306,7 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
                 IconButton(onClick = onExit) { Icon(Icons.Default.ArrowBack, "Exit immersive mode", tint = Color.White) }
                 Column(Modifier.weight(1f)) {
                     Text("JARVIS IMMERSIVE", color = Color.White, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
-                    Text(if (holographicMode) "HOLOGRAPHIC UI • WORLD TRACKING • DEPTH" else "ROOM SCALE • WORLD TRACKING • DEPTH", color = ArAccent, fontSize = 9.sp)
+                    Text(if (holographicMode) "HOLOGRAPHIC UI • WORLD TRACKING • LOW POWER" else "ROOM SCALE • WORLD TRACKING • LOW POWER", color = ArAccent, fontSize = 9.sp)
                 }
                 Icon(Icons.Default.CenterFocusStrong, null, tint = ArAccent)
             }
