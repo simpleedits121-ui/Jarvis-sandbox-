@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -14,6 +15,18 @@ class SwarmRuntime:
 
     def __init__(self, workspace: Path):
         self.store = SwarmStore(workspace)
+        self._task_locks_guard = threading.Lock()
+        self._task_locks: dict[str, threading.Lock] = {}
+
+    def _task_lock(self, task_id: str) -> threading.Lock:
+        # A task can be submitted by multiple UI refreshes or callers at once.
+        # Share one lock per task so only one execution mutates its state.
+        with self._task_locks_guard:
+            lock = self._task_locks.get(task_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._task_locks[task_id] = lock
+            return lock
 
     def agents(self) -> list[dict[str, object]]:
         return public_agents()
@@ -45,10 +58,16 @@ class SwarmRuntime:
         return task
 
     def run_task(self, task_id: str) -> dict[str, Any]:
+        with self._task_lock(task_id):
+            return self._run_task_locked(task_id)
+
+    def _run_task_locked(self, task_id: str) -> dict[str, Any]:
         task = self.store.get_task(task_id)
         if not task:
             raise KeyError("Task not found")
-        if task.get("status") == "completed":
+        # Review is a terminal state too: repeated Run taps must not duplicate
+        # agent messages, memory entries, or task side effects.
+        if task.get("status") in ("completed", "review"):
             return task
         task["status"] = "running"
         task["updated_at"] = int(time.time())
