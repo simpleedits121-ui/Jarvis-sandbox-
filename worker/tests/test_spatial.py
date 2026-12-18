@@ -169,3 +169,53 @@ def test_geometry_vectors_are_clamped_to_safe_bounds(tmp_path):
     assert obj["scale"] == [100, 100, 0.001]
     assert obj["transform"]["position"] == [100000, -100000, 5]
     assert obj["transform"]["rotation"] == [0, 360000, -360000]
+
+
+@pytest.mark.parametrize("bad_color", [[float("nan"), 0.5, 0.5], [0.5, float("inf"), 0.5], [0.5, 0.5, float("-inf"), 1]])
+def test_material_rejects_non_finite_color_without_mutation(tmp_path, bad_color):
+    engine = SpatialEngine(tmp_path)
+    obj = engine.operation({"operation": "create_primitive", "type": "cube"})
+    before = engine.snapshot()["scene"]["objects"][0]["material"]
+    with pytest.raises(ValueError, match="finite numbers"):
+        engine.operation({
+            "operation": "assign_material",
+            "object_id": obj["id"],
+            "material": {"base_color": bad_color},
+        })
+    assert engine.snapshot()["scene"]["objects"][0]["material"] == before
+
+
+@pytest.mark.parametrize("bad_roughness", [float("nan"), float("inf"), float("-inf"), True, "invalid"])
+def test_material_rejects_invalid_roughness_without_mutation(tmp_path, bad_roughness):
+    engine = SpatialEngine(tmp_path)
+    obj = engine.operation({"operation": "create_primitive", "type": "cube"})
+    before = engine.snapshot()["scene"]["objects"][0]["material"]
+    with pytest.raises(ValueError, match="roughness"):
+        engine.operation({
+            "operation": "assign_material",
+            "object_id": obj["id"],
+            "material": {"roughness": bad_roughness},
+        })
+    assert engine.snapshot()["scene"]["objects"][0]["material"] == before
+
+
+def test_material_values_are_clamped_to_renderable_range(tmp_path):
+    engine = SpatialEngine(tmp_path)
+    obj = engine.operation({"operation": "create_primitive", "type": "cube"})
+    updated = engine.operation({
+        "operation": "assign_material",
+        "object_id": obj["id"],
+        "material": {"base_color": [-2, 0.5, 3, 1.5], "roughness": 4},
+    })
+    assert updated["material"] == {"base_color": [0.0, 0.5, 1.0, 1.0], "roughness": 1.0}
+
+
+def test_material_rejects_non_object_payload(tmp_path):
+    engine = SpatialEngine(tmp_path)
+    obj = engine.operation({"operation": "create_primitive", "type": "cube"})
+    with pytest.raises(ValueError, match="Invalid material"):
+        engine.operation({
+            "operation": "assign_material",
+            "object_id": obj["id"],
+            "material": ["not", "an", "object"],
+        })

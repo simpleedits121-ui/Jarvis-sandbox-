@@ -114,9 +114,32 @@ class SpatialEngine:
                 obj["transform"].update(validated)
             elif kind=="assign_material":
                 mat=op.get("material",{})
+                if not isinstance(mat, dict):
+                    raise ValueError("Invalid material")
                 color=mat.get("base_color",[.7,.7,.7,1])
-                if not isinstance(color,list) or len(color) not in (3,4): raise ValueError("Invalid color")
-                obj["material"]={"base_color":color,"roughness":max(0,min(1,float(mat.get("roughness",.7))))}
+                if not isinstance(color,list) or len(color) not in (3,4):
+                    raise ValueError("Invalid color")
+                validated_color=[]
+                for channel in color:
+                    if isinstance(channel, bool):
+                        raise ValueError("Invalid color: channels must be finite numbers")
+                    try:
+                        channel=float(channel)
+                    except (TypeError, ValueError, OverflowError):
+                        raise ValueError("Invalid color: channels must be finite numbers")
+                    if not math.isfinite(channel):
+                        raise ValueError("Invalid color: channels must be finite numbers")
+                    validated_color.append(max(0.0,min(1.0,channel)))
+                roughness=mat.get("roughness",.7)
+                if isinstance(roughness, bool):
+                    raise ValueError("Invalid roughness: expected a finite number")
+                try:
+                    roughness=float(roughness)
+                except (TypeError, ValueError, OverflowError):
+                    raise ValueError("Invalid roughness: expected a finite number")
+                if not math.isfinite(roughness):
+                    raise ValueError("Invalid roughness: expected a finite number")
+                obj["material"]={"base_color":validated_color,"roughness":max(0.0,min(1.0,roughness))}
             elif kind=="rename": obj["name"]=str(op.get("name","Object"))[:64]
             else: self.scene["objects"].remove(obj)
             self._event(op.get("worker","builder"),kind,f"{kind} {obj['name']}",oid); self._save(); return obj
