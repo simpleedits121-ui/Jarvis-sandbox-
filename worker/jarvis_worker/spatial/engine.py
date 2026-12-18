@@ -17,6 +17,26 @@ from typing import Any
 ALLOWED={"cube","sphere","cylinder","capsule","plane"}
 MAX_SCENE_OBJECTS = 512
 
+def _finite_vector(value, default, label, lower, upper, absolute=False):
+    if value is None:
+        value = default
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise ValueError(f"Invalid {label}: expected three numbers")
+    result = []
+    for component in value:
+        if isinstance(component, bool):
+            raise ValueError(f"Invalid {label}: values must be finite numbers")
+        try:
+            number = float(component)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError(f"Invalid {label}: values must be finite numbers")
+        if not math.isfinite(number):
+            raise ValueError(f"Invalid {label}: values must be finite numbers")
+        if absolute:
+            number = abs(number)
+        result.append(max(lower, min(upper, number)))
+    return result
+
 class SpatialEngine:
     """Local editable scene graph and bounded construction-worker runtime."""
     def __init__(self, workspace: Path):
@@ -56,11 +76,20 @@ class SpatialEngine:
             if typ not in ALLOWED: raise ValueError("Unsupported primitive")
             name=str(op.get("name","Object"))[:64]
             params=op.get("parameters",{})
+            if not isinstance(params, dict):
+                raise ValueError("Invalid parameters")
             scale=params.get("radius",[1,1,1]) if typ=="sphere" else params.get("size",[1,1,1])
-            if not isinstance(scale,list) or len(scale)!=3: scale=[1,1,1]
+            scale=_finite_vector(scale,[1,1,1],"scale",0.001,100,absolute=True)
+            transform=op.get("transform",{"position":[0,0,0],"rotation":[0,0,0]})
+            if not isinstance(transform, dict):
+                raise ValueError("Invalid transform")
+            transform={
+                "position":_finite_vector(transform.get("position"),[0,0,0],"position",-100000,100000),
+                "rotation":_finite_vector(transform.get("rotation"),[0,0,0],"rotation",-360000,360000),
+            }
             obj={"id":str(uuid.uuid4()),"name":name,"type":typ,
-                 "transform":op.get("transform",{"position":[0,0,0],"rotation":[0,0,0]}),
-                 "scale":[max(.001,min(100,abs(float(x)))) for x in scale],
+                 "transform":transform,
+                 "scale":scale,
                  "material":{"base_color":[0.65,0.72,0.82,1],"roughness":0.7},
                  "region":op.get("region","general"),"parent":op.get("parent")}
             if len(self.scene["objects"]) >= MAX_SCENE_OBJECTS:
@@ -73,9 +102,16 @@ class SpatialEngine:
             if not obj: raise ValueError("Object not found")
             if kind=="transform":
                 tr=op.get("transform",{})
-                for key in ("position","rotation"):
-                    if key in tr and (not isinstance(tr[key],list) or len(tr[key])!=3): raise ValueError("Invalid transform")
-                obj["transform"].update(tr)
+                if not isinstance(tr, dict):
+                    raise ValueError("Invalid transform")
+                if not isinstance(obj.get("transform"), dict):
+                    obj["transform"]={"position":[0,0,0],"rotation":[0,0,0]}
+                validated={}
+                if "position" in tr:
+                    validated["position"]=_finite_vector(tr["position"],[0,0,0],"position",-100000,100000)
+                if "rotation" in tr:
+                    validated["rotation"]=_finite_vector(tr["rotation"],[0,0,0],"rotation",-360000,360000)
+                obj["transform"].update(validated)
             elif kind=="assign_material":
                 mat=op.get("material",{})
                 color=mat.get("base_color",[.7,.7,.7,1])

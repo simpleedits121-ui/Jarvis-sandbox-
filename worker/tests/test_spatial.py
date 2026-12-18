@@ -119,3 +119,53 @@ def test_loaded_scene_is_trimmed_to_object_limit(tmp_path):
     scene = engine.snapshot()["scene"]["objects"]
     assert len(scene) == MAX_SCENE_OBJECTS
     assert scene[-1]["name"] == f"Part-{MAX_SCENE_OBJECTS + 19}"
+
+
+@pytest.mark.parametrize("bad_scale", [[float("nan"), 1, 1], [1, float("inf"), 1], [1, 1, float("-inf")]])
+def test_create_primitive_rejects_non_finite_scale(tmp_path, bad_scale):
+    engine = SpatialEngine(tmp_path)
+    with pytest.raises(ValueError, match="finite numbers"):
+        engine.operation({
+            "operation": "create_primitive",
+            "type": "cube",
+            "parameters": {"size": bad_scale},
+        })
+    assert engine.snapshot()["scene"]["objects"] == []
+
+
+@pytest.mark.parametrize("bad_position", [[float("nan"), 0, 0], [0, float("inf"), 0]])
+def test_create_primitive_rejects_non_finite_position(tmp_path, bad_position):
+    engine = SpatialEngine(tmp_path)
+    with pytest.raises(ValueError, match="finite numbers"):
+        engine.operation({
+            "operation": "create_primitive",
+            "type": "cube",
+            "transform": {"position": bad_position},
+        })
+    assert engine.snapshot()["scene"]["objects"] == []
+
+
+def test_transform_rejects_non_finite_rotation_without_mutating_scene(tmp_path):
+    engine = SpatialEngine(tmp_path)
+    obj = engine.operation({"operation": "create_primitive", "type": "cube"})
+    with pytest.raises(ValueError, match="finite numbers"):
+        engine.operation({
+            "operation": "transform",
+            "object_id": obj["id"],
+            "transform": {"rotation": [0, float("nan"), 0]},
+        })
+    current = engine.snapshot()["scene"]["objects"][0]
+    assert current["transform"]["rotation"] == [0, 0, 0]
+
+
+def test_geometry_vectors_are_clamped_to_safe_bounds(tmp_path):
+    engine = SpatialEngine(tmp_path)
+    obj = engine.operation({
+        "operation": "create_primitive",
+        "type": "cube",
+        "parameters": {"size": [1000000, -200, 0]},
+        "transform": {"position": [1e9, -1e9, 5], "rotation": [0, 999999, -999999]},
+    })
+    assert obj["scale"] == [100, 100, 0.001]
+    assert obj["transform"]["position"] == [100000, -100000, 5]
+    assert obj["transform"]["rotation"] == [0, 360000, -360000]
