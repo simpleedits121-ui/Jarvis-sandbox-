@@ -72,23 +72,67 @@ class SwarmRuntime:
         task["status"] = "running"
         task["updated_at"] = int(time.time())
         self.store.save_task(task)
-        for subtask in task.get("subtasks", []):
+        # Run independent specialist work concurrently. The supervisor is deliberately
+        # held until the other agents finish so its report sees their completed results.
+        subtasks = task.get("subtasks", [])
+        supervisor_tasks = []
+        parallel_tasks = []
+        for subtask in subtasks:
             agent_id = subtask.get("agent_id", "")
-            agent = get_agent(agent_id)
-            if not agent:
+            if agent_id == "supervisor":
+                supervisor_tasks.append(subtask)
+                continue
+            if not get_agent(agent_id):
                 subtask["status"] = "blocked"
                 subtask["result"] = "Unknown agent"
                 continue
             subtask["status"] = "running"
-            self.store.save_task(task)
-            result = self._offline_work(agent_id, task["goal"], task)
-            subtask["result"] = result
-            subtask["status"] = "completed"
-            self.store.save_memory(agent_id, {"task_id": task_id, "at": int(time.time()),
-                                              "goal": task["goal"][:500], "result_summary": result[:700]})
-            self.store.add_message(task_id, agent_id, "orchestrator", result)
-            task["updated_at"] = int(time.time())
-            self.store.save_task(task)
+            parallel_tasks.append(subtask)
+
+        task["updated_at"] = int(time.time())
+        self.store.save_task(task)
+
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        worker_count = min(4, max(1, len(parallel_tasks)))
+        with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="jarvis-agent") as pool:
+            futures = {
+                pool.submit(self._offline_work, item["agent_id"], task["goal"], task): item
+                for item in parallel_tasks
+            }
+            for future in as_completed(futures):
+                subtask = futures[future]
+                agent_id = subtask["agent_id"]
+                try:
+                    result = future.result()
+                except Exception as exc:
+                    subtask["status"] = "blocked"
+                    subtask["result"] = f"Agent execution failed: {type(exc).__name__}"
+                    self.store.add_message(task_id, agent_id, "orchestrator", subtask["result"])
+                    continue
+                subtask["result"] = result
+                subtask["status"] = "completed"
+                self.store.save_memory(agent_id, {"task_id": task_id, "at": int(time.time()),
+                                                  "goal": task["goal"][:500], "result_summary": result[:700]})
+                self.store.add_message(task_id, agent_id, "orchestrator", result)
+
+        # Supervisor runs after specialist completion; this dependency is intentional.
+        for subtask in supervisor_tasks:
+            subtask["status"] = "running"
+            try:
+                result = self._offline_work("supervisor", task["goal"], task)
+            except Exception as exc:
+                subtask["status"] = "blocked"
+                subtask["result"] = f"Agent execution failed: {type(exc).__name__}"
+                self.store.add_message(task_id, "supervisor", "orchestrator", subtask["result"])
+            else:
+                subtask["result"] = result
+                subtask["status"] = "completed"
+                self.store.save_memory("supervisor", {"task_id": task_id, "at": int(time.time()),
+                                                      "goal": task["goal"][:500], "result_summary": result[:700]})
+                self.store.add_message(task_id, "supervisor", "orchestrator", result)
+
+        task["updated_at"] = int(time.time())
+        self.store.save_task(task)
         completed = all(item.get("status") == "completed" for item in task.get("subtasks", []))
         task["status"] = "review" if completed else "blocked"
         task["review"] = {

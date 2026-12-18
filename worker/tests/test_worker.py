@@ -207,3 +207,62 @@ def test_character_forge_v07_exports_skinned_humanoid_glb():
     assert all("JOINTS_0" in mesh["primitives"][0]["attributes"] and "WEIGHTS_0" in mesh["primitives"][0]["attributes"] for mesh in document["meshes"])
     assert len(document["skins"]) == 1
     assert len(document["skins"][0]["joints"]) == 17
+
+
+def test_swarm_specialists_execute_concurrently_and_supervisor_reviews_last(tmp_path, monkeypatch):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    task = runtime.create_task("Design an anime character with reference image and rig")
+    active = 0
+    maximum_active = 0
+    guard = threading.Lock()
+    original = runtime._offline_work
+
+    def measured(agent_id, goal, task_data):
+        nonlocal active, maximum_active
+        if agent_id == "supervisor":
+            completed = [item["agent_id"] for item in task_data["subtasks"]
+                         if item["agent_id"] != "supervisor" and item["status"] == "completed"]
+            assert len(completed) == len(task_data["subtasks"]) - 1
+            return original(agent_id, goal, task_data)
+        with guard:
+            active += 1
+            maximum_active = max(maximum_active, active)
+        try:
+            time.sleep(0.04)
+            return original(agent_id, goal, task_data)
+        finally:
+            with guard:
+                active -= 1
+
+    monkeypatch.setattr(runtime, "_offline_work", measured)
+    result = runtime.run_task(task["task_id"])
+    assert result["status"] == "review"
+    assert maximum_active > 1
+    assert all(item["status"] == "completed" for item in result["subtasks"])
+    supervisor = next(item for item in result["subtasks"] if item["agent_id"] == "supervisor")
+    assert "completed agent reports from" in supervisor["result"]
+
+
+def test_swarm_agent_failure_isolated_without_losing_other_results(tmp_path, monkeypatch):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    task = runtime.create_task("Build a character with rig")
+    original = runtime._offline_work
+
+    def fail_geometry(agent_id, goal, task_data):
+        if agent_id == "geometry":
+            raise RuntimeError("simulated specialist failure")
+        return original(agent_id, goal, task_data)
+
+    monkeypatch.setattr(runtime, "_offline_work", fail_geometry)
+    result = runtime.run_task(task["task_id"])
+    statuses = {item["agent_id"]: item["status"] for item in result["subtasks"]}
+    assert statuses["geometry"] == "blocked"
+    assert statuses["design"] == "completed"
+    assert result["status"] == "blocked"
