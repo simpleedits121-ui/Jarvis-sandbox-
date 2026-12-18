@@ -13,10 +13,10 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
@@ -37,9 +37,10 @@ private val ShellGlass = Color(0xD9141D2A)
  */
 @Composable
 fun SpatialOSScreen(modelPath: String? = null, onExit: () -> Unit = {}, onOpenModule: (String) -> Unit = {}, renderModule: @Composable (String) -> Unit = {}) {
-    var mode by remember { mutableStateOf(SpatialMode.TOUCH) }
-    var launcherVisible by remember { mutableStateOf(true) }
-    var launcherOffset by remember { mutableStateOf(Offset.Zero) }
+    var mode by rememberSaveable { mutableStateOf(SpatialMode.TOUCH) }
+    var launcherVisible by rememberSaveable { mutableStateOf(true) }
+    var launcherX by rememberSaveable { mutableFloatStateOf(0f) }
+    var launcherY by rememberSaveable { mutableFloatStateOf(0f) }
     var pendingModule by remember { mutableStateOf<String?>(null) }
     val spatialStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
@@ -71,8 +72,8 @@ fun SpatialOSScreen(modelPath: String? = null, onExit: () -> Unit = {}, onOpenMo
         if (launcherVisible) {
             Surface(
                 modifier = Modifier.align(Alignment.TopCenter)
-                    .offset { IntOffset(launcherOffset.x.roundToInt(), launcherOffset.y.roundToInt()) }
-                    .pointerInput(Unit) { detectDragGestures { change, drag -> change.consume(); launcherOffset = Offset(launcherOffset.x + drag.x, launcherOffset.y + drag.y) } }
+                    .offset { IntOffset(launcherX.roundToInt(), launcherY.roundToInt()) }
+                    .pointerInput(Unit) { detectDragGestures { change, drag -> change.consume(); launcherX += drag.x; launcherY += drag.y } }
                     .statusBarsPadding()
                     .padding(top = 6.dp, start = 12.dp, end = 12.dp)
                     .border(1.dp, Color.White.copy(alpha = 0.13f), RoundedCornerShape(24.dp)),
