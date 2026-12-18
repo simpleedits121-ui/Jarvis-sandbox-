@@ -228,6 +228,10 @@ def test_swarm_specialists_execute_concurrently_and_supervisor_reviews_last(tmp_
     from jarvis_worker.swarm.runtime import SwarmRuntime
 
     runtime = SwarmRuntime(tmp_path)
+    monkeypatch.setattr(runtime, "_resource_snapshot", lambda: {
+        "cpu_count": 8, "available_memory_mb": 4096, "memory_pressure": False,
+        "max_agent_concurrency": 2, "max_task_concurrency": 2,
+    })
     task = runtime.create_task("Design an anime character with reference image and rig")
     active = 0
     maximum_active = 0
@@ -567,6 +571,49 @@ def test_swarm_world_memory_api_shares_facts_between_agents():
     })
     assert invalid.status_code == 400
 
+
+
+def test_swarm_resource_policy_caps_parallelism_under_memory_pressure(tmp_path, monkeypatch):
+    import threading
+    import time
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    monkeypatch.setattr(runtime, "_resource_snapshot", lambda: {
+        "cpu_count": 8, "available_memory_mb": 900, "memory_pressure": True,
+        "max_agent_concurrency": 1, "max_task_concurrency": 1,
+    })
+    task = runtime.create_task("Design a character with a reference image and rig")
+    active = 0
+    maximum_active = 0
+    guard = threading.Lock()
+    original = runtime._offline_work
+
+    def measured(agent_id, goal, task_data):
+        nonlocal active, maximum_active
+        with guard:
+            active += 1
+            maximum_active = max(maximum_active, active)
+        try:
+            time.sleep(0.01)
+            return original(agent_id, goal, task_data)
+        finally:
+            with guard:
+                active -= 1
+
+    monkeypatch.setattr(runtime, "_offline_work", measured)
+    result = runtime.run_task(task["task_id"])
+    assert result["status"] == "review"
+    assert maximum_active == 1
+
+
+def test_swarm_resource_limits_api_reports_bounded_budget():
+    response = client.get("/api/v1/swarm/resources")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["max_agent_concurrency"] in (1, 2)
+    assert payload["max_task_concurrency"] in (1, 2)
+    assert payload["cpu_count"] >= 1
 
 
 def test_swarm_retry_recovers_failed_agents_without_repeating_completed_work(tmp_path, monkeypatch):

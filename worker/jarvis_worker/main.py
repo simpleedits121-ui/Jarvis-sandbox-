@@ -444,6 +444,11 @@ async def _swarm_local_model_review(goal: str, reports: list[dict[str, str]]) ->
 
 SWARM = SwarmRuntime(APP_ROOT, model_review=_swarm_local_model_review)
 
+@app.get("/api/v1/swarm/resources")
+def swarm_resource_limits(authorization: str | None = Header(default=None)):
+    auth(authorization)
+    return SWARM._resource_snapshot()
+
 @app.get("/api/v1/swarm/agents")
 def swarm_agents(authorization: str | None = Header(default=None)):
     auth(authorization)

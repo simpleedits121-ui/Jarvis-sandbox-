@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 import time
 import uuid
@@ -25,7 +26,8 @@ class SwarmRuntime:
         self._task_locks: dict[str, tuple[threading.Lock, int]] = {}
         # Shared budget across simultaneous tasks keeps future model-backed agents
         # from multiplying CPU/memory pressure on the phone.
-        self._agent_slots = threading.BoundedSemaphore(4)
+        self._agent_budget_condition = threading.Condition()
+        self._active_agent_slots = 0
         # Only one local model inference at a time to avoid multiplying GGUF RAM use.
         self._model_slots = threading.BoundedSemaphore(1)
         self._agent_lifecycle_lock = threading.RLock()
@@ -40,6 +42,45 @@ class SwarmRuntime:
             for agent in AGENTS
         }
         self._agent_active_runs = {agent.agent_id: 0 for agent in AGENTS}
+
+    def _resource_snapshot(self) -> dict[str, Any]:
+        cpu_count = max(1, os.cpu_count() or 1)
+        available_memory_mb = None
+        try:
+            with open("/proc/meminfo", "r", encoding="utf-8") as meminfo:
+                for line in meminfo:
+                    if line.startswith("MemAvailable:"):
+                        available_memory_mb = int(line.split()[1]) // 1024
+                        break
+        except (OSError, ValueError, IndexError):
+            try:
+                available_memory_mb = (
+                    os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_AVPHYS_PAGES")
+                ) // (1024 * 1024)
+            except (OSError, ValueError, AttributeError):
+                available_memory_mb = None
+        pressured = available_memory_mb is not None and available_memory_mb < 1800
+        agent_limit = 1 if cpu_count < 2 or pressured else 2
+        return {
+            "cpu_count": cpu_count,
+            "available_memory_mb": available_memory_mb,
+            "memory_pressure": pressured,
+            "max_agent_concurrency": agent_limit,
+            "max_task_concurrency": agent_limit,
+        }
+
+    @contextmanager
+    def _agent_slot(self) -> Iterator[None]:
+        with self._agent_budget_condition:
+            while self._active_agent_slots >= self._resource_snapshot()["max_agent_concurrency"]:
+                self._agent_budget_condition.wait(timeout=0.25)
+            self._active_agent_slots += 1
+        try:
+            yield
+        finally:
+            with self._agent_budget_condition:
+                self._active_agent_slots = max(0, self._active_agent_slots - 1)
+                self._agent_budget_condition.notify_all()
 
     @contextmanager
     def _task_guard(self, task_id: str) -> Iterator[None]:
@@ -81,7 +122,7 @@ class SwarmRuntime:
     def _execute_agent_work(self, agent_id: str, goal: str, task: dict[str, Any]) -> str:
         self._begin_agent_work(agent_id)
         try:
-            with self._agent_slots:
+            with self._agent_slot():
                 if agent_id == "supervisor" and self.model_review is not None:
                     reports = [
                         {"agent_id": str(item.get("agent_id", "")),
@@ -258,7 +299,7 @@ class SwarmRuntime:
             task["updated_at"] = int(time.time())
             self.store.save_task(task)
 
-            worker_count = min(2, len(ready))
+            worker_count = min(self._resource_snapshot()["max_agent_concurrency"], len(ready))
             with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="jarvis-agent") as pool:
                 futures = {}
                 for item in ready:
@@ -330,8 +371,10 @@ class SwarmRuntime:
             raise ValueError("Duplicate task IDs are not allowed")
 
         results: dict[str, dict[str, Any]] = {}
+        resource_limits = self._resource_snapshot()
+        task_limit = resource_limits["max_task_concurrency"]
         from concurrent.futures import ThreadPoolExecutor, as_completed
-        with ThreadPoolExecutor(max_workers=min(2, len(task_ids)), thread_name_prefix="jarvis-task") as pool:
+        with ThreadPoolExecutor(max_workers=min(task_limit, len(task_ids)), thread_name_prefix="jarvis-task") as pool:
             futures = {pool.submit(self.run_task, task_id): task_id for task_id in task_ids}
             for future in as_completed(futures):
                 task_id = futures[future]
@@ -347,7 +390,8 @@ class SwarmRuntime:
         completed = sum(item.get("status") in ("review", "completed") for item in ordered)
         return {"requested": len(task_ids), "completed": completed,
                 "failed": len(task_ids) - completed, "results": ordered,
-                "agent_concurrency_limit": 4, "task_concurrency_limit": 2}
+                "agent_concurrency_limit": self._resource_snapshot()["max_agent_concurrency"],
+                "task_concurrency_limit": self._resource_snapshot()["max_task_concurrency"]}
 
     def _offline_work(self, agent_id: str, goal: str, task: dict[str, Any]) -> str:
         agent = get_agent(agent_id)
