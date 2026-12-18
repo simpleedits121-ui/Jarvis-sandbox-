@@ -569,6 +569,71 @@ def test_swarm_world_memory_api_shares_facts_between_agents():
 
 
 
+def test_swarm_agent_lifecycle_persists_and_enforces_safe_transitions(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    assert runtime.agent_lifecycle("geometry")["status"] == "idle"
+    runtime._begin_agent_work("geometry")
+    with pytest.raises(ValueError, match="active work"):
+        runtime.set_agent_lifecycle("geometry", "pause")
+    runtime._end_agent_work("geometry")
+    assert runtime.set_agent_lifecycle("geometry", "pause")["status"] == "paused"
+    with pytest.raises(ValueError, match="Cannot resume"):
+        runtime.set_agent_lifecycle("geometry", "retire")
+    assert runtime.set_agent_lifecycle("geometry", "resume")["status"] == "idle"
+    assert runtime.set_agent_lifecycle("geometry", "retire")["status"] == "retired"
+    assert runtime.set_agent_lifecycle("geometry", "activate")["status"] == "idle"
+    runtime.set_agent_lifecycle("geometry", "pause")
+    restarted = SwarmRuntime(tmp_path)
+    assert restarted.agent_lifecycle("geometry")["status"] == "paused"
+
+
+def test_swarm_paused_agent_can_resume_without_repeating_completed_agents(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    task = runtime.create_task("Analyze this reference image and build a character")
+    runtime.set_agent_lifecycle("design", "pause")
+    first = runtime.run_task(task["task_id"])
+    first_statuses = {row["agent_id"]: row["status"] for row in first["subtasks"]}
+    assert first_statuses["vision"] == "completed"
+    assert first_statuses["design"] == "blocked"
+    assert first["status"] == "blocked"
+
+    runtime.set_agent_lifecycle("design", "resume")
+    second = runtime.run_task(task["task_id"])
+    second_statuses = {row["agent_id"]: row["status"] for row in second["subtasks"]}
+    assert second["status"] == "review"
+    assert all(status == "completed" for status in second_statuses.values())
+    vision_messages = [
+        row for row in runtime.messages(task["task_id"])
+        if row.get("sender") == "vision"
+    ]
+    assert len(vision_messages) == 1
+
+
+def test_swarm_agent_lifecycle_api_pause_resume_and_retire():
+    paused = client.post("/api/v1/swarm/agents/appearance/pause")
+    assert paused.status_code == 200
+    assert paused.json()["status"] == "paused"
+    listed = client.get("/api/v1/swarm/agents")
+    appearance = next(row for row in listed.json()["agents"] if row["agent_id"] == "appearance")
+    assert appearance["status"] == "paused"
+    resumed = client.post("/api/v1/swarm/agents/appearance/resume")
+    assert resumed.status_code == 200
+    assert resumed.json()["status"] == "idle"
+    retired = client.post("/api/v1/swarm/agents/appearance/retire")
+    assert retired.status_code == 200
+    activated = client.post("/api/v1/swarm/agents/appearance/activate")
+    assert activated.status_code == 200
+    assert activated.json()["status"] == "idle"
+    missing = client.post("/api/v1/swarm/agents/not-an-agent/pause")
+    assert missing.status_code == 404
+    invalid = client.post("/api/v1/swarm/agents/appearance/hibernate")
+    assert invalid.status_code == 400
+
+
 def test_swarm_world_memory_filters_by_task_entity_agent_kind_and_limit(tmp_path):
     from jarvis_worker.swarm.runtime import SwarmRuntime
 
