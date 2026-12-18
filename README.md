@@ -106,3 +106,6 @@ The Spatial Forge can export its local scene at `GET /api/v1/spatial/export/glb`
 ## Spatial Forge manual editing
 
 The Forge now includes a local primitive palette for cube, sphere, cylinder, capsule and plane objects. Select a scene component to nudge it along the X/Y/Z axes or delete it. Changes persist through the spatial scene API and can be exported to GLB.
+
+
+After a GLB export, Spatial Forge can load the saved file into an interactive Filament/SceneView viewport for real 3D inspection. The lightweight Canvas blockout remains the default view and is used while the scene is being edited; the GLB preview is opt-in through export.
