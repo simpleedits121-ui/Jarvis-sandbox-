@@ -51,6 +51,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.channels.FileChannel
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.hypot
@@ -169,7 +170,8 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
                         frameBusy.set(false)
                     } else {
                         lastInference.set(now)
-                        worker.execute {
+                        try {
+                            worker.execute {
                             var mpImage: com.google.mediapipe.framework.image.MPImage? = null
                             try {
                                 mpImage = MediaImageBuilder(cameraImage).build()
@@ -258,6 +260,12 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
                                 runCatching { cameraImage.close() }
                                 frameBusy.set(false)
                             }
+                            }
+                        } catch (_: RejectedExecutionException) {
+                            // The workspace may be disposed between the frame check
+                            // and enqueue; release the camera image and clear the gate.
+                            runCatching { cameraImage.close() }
+                            frameBusy.set(false)
                         }
                     }
                 }
