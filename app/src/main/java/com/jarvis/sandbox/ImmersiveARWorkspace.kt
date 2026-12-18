@@ -43,6 +43,7 @@ import io.github.sceneview.ar.ARSceneView
 import io.github.sceneview.ar.node.AnchorNode
 import io.github.sceneview.node.ViewNode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
@@ -88,17 +89,23 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
     val lastTracking = remember { java.util.concurrent.atomic.AtomicReference("") }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
+    val detectorDisposed = remember { AtomicBoolean(false) }
     LaunchedEffect(Unit) {
-        val detector = withContext(Dispatchers.IO) {
+        // Finish initialization even if this composable is leaving, so a detector
+        // created by the blocking native setup can be closed instead of leaked.
+        val detector = withContext(Dispatchers.IO + NonCancellable) {
             runCatching { createHandLandmarker(context) }.getOrNull()
         }
-        landmarkerState.value = detector
-        modelReady = detector != null
-        handStatus = if (detector != null) "Hand tracking ready • offline inference" else "Hand model unavailable • touch controls remain active"
+        if (detectorDisposed.get()) {
+            runCatching { detector?.close() }
+        } else {
+            landmarkerState.value = detector
+            modelReady = detector != null
+            handStatus = if (detector != null) "Hand tracking ready • offline inference" else "Hand model unavailable • touch controls remain active"
+        }
     }
 
     val latestRoomAnchor = rememberUpdatedState(roomAnchor)
-    val detectorDisposed = remember { AtomicBoolean(false) }
     DisposableEffect(Unit) {
         onDispose {
             // Stop accepting new work, then release the detector on the same
