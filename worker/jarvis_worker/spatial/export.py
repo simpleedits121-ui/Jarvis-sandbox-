@@ -27,7 +27,7 @@ def _geometry(kind: str) -> tuple[list[tuple[float, float, float]], list[tuple[f
             base = len(vertices)
             vertices.extend(corners)
             normals.extend([normal] * 4)
-            indices.extend((base, base+1, base+2, base, base+2, base+3))
+            indices.extend((base, base+2, base+1, base, base+3, base+2))
     elif kind == "plane":
         vertices = [(-1,0,-1),(1,0,-1),(1,0,1),(-1,0,1)]
         normals = [(0,1,0)] * 4
@@ -42,7 +42,7 @@ def _geometry(kind: str) -> tuple[list[tuple[float, float, float]], list[tuple[f
         for i in range(sides):
             a = i * 2
             b = ((i + 1) % sides) * 2
-            indices.extend((a,b,a+1,b,b+1,a+1))
+            indices.extend((a,a+1,b,b,a+1,b+1))
         for y, normal_y, reverse in ((-1,-1,True),(1,1,False)):
             center = len(vertices)
             vertices.append((0,y,0)); normals.append((0,normal_y,0))
@@ -54,7 +54,7 @@ def _geometry(kind: str) -> tuple[list[tuple[float, float, float]], list[tuple[f
             for i in range(sides):
                 a = ring + i
                 b = ring + ((i + 1) % sides)
-                indices.extend((center,b,a) if reverse else (center,a,b))
+                indices.extend((center,a,b) if reverse else (center,b,a))
     else:
         # UV sphere; capsules currently use the same closed, low-cost base mesh.
         segments, rings = 20, 12
@@ -73,7 +73,7 @@ def _geometry(kind: str) -> tuple[list[tuple[float, float, float]], list[tuple[f
                 b = j * segments + (i + 1) % segments
                 c = (j + 1) * segments + (i + 1) % segments
                 d = (j + 1) * segments + i
-                indices.extend((a,d,b,b,d,c))
+                indices.extend((a,b,d,b,c,d))
     return vertices, normals, indices
 
 

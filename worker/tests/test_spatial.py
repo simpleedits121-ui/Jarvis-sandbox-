@@ -312,3 +312,26 @@ def test_spatial_glb_export_api_returns_binary_model():
     assert exported.status_code == 200
     assert exported.headers["content-type"].startswith("model/gltf-binary")
     assert exported.content[:4] == b"glTF"
+
+
+def test_spatial_export_mesh_winding_matches_vertex_normals():
+    from jarvis_worker.spatial.export import _geometry, ALLOWED_TYPES
+
+    for kind in ALLOWED_TYPES:
+        vertices, normals, indices = _geometry(kind)
+        for offset in range(0, len(indices), 3):
+            a, b, c = (vertices[indices[offset + i]] for i in range(3))
+            ab = tuple(b[i] - a[i] for i in range(3))
+            ac = tuple(c[i] - a[i] for i in range(3))
+            cross = (
+                ab[1] * ac[2] - ab[2] * ac[1],
+                ab[2] * ac[0] - ab[0] * ac[2],
+                ab[0] * ac[1] - ab[1] * ac[0],
+            )
+            if sum(value * value for value in cross) < 1e-10:
+                continue
+            average = tuple(
+                sum(normals[indices[offset + j]][axis] for j in range(3)) / 3
+                for axis in range(3)
+            )
+            assert sum(cross[axis] * average[axis] for axis in range(3)) > 0, kind
