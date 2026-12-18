@@ -17,6 +17,8 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import org.json.JSONArray
+import org.json.JSONObject
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,6 +56,46 @@ private data class FloatingPanel(
     val moduleName: String? = null
 )
 
+private val floatingPanelsSaver = androidx.compose.runtime.saveable.Saver<List<FloatingPanel>, String>(
+    save = { panels ->
+        JSONArray().apply {
+            panels.forEach { panel ->
+                put(JSONObject()
+                    .put("id", panel.id)
+                    .put("title", panel.title)
+                    .put("subtitle", panel.subtitle)
+                    .put("kind", panel.kind)
+                    .put("x", panel.x.toDouble())
+                    .put("y", panel.y.toDouble())
+                    .put("scale", panel.scale.toDouble())
+                    .put("rotation", panel.rotation.toDouble())
+                    .put("minimized", panel.minimized)
+                    .put("moduleName", panel.moduleName ?: ""))
+            }
+        }.toString()
+    },
+    restore = { raw ->
+        val array = JSONArray(raw)
+        buildList {
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                add(FloatingPanel(
+                    id = item.optInt("id"),
+                    title = item.optString("title"),
+                    subtitle = item.optString("subtitle"),
+                    kind = item.optString("kind"),
+                    x = item.optDouble("x").toFloat(),
+                    y = item.optDouble("y").toFloat(),
+                    scale = item.optDouble("scale", 1.0).toFloat(),
+                    rotation = item.optDouble("rotation").toFloat(),
+                    minimized = item.optBoolean("minimized"),
+                    moduleName = item.optString("moduleName").takeIf { it.isNotBlank() }
+                ))
+            }
+        }
+    }
+)
+
 /**
  * Touch-first spatial desktop prototype.
  * Panels are independent surfaces that can be translated, scaled and rotated
@@ -68,14 +110,16 @@ fun TouchSpatialWorkspace(
     initialModule: String? = null,
     onInitialModuleConsumed: () -> Unit = {}
 ) {
-    var nextId by remember { mutableIntStateOf(1) }
-    var focused by remember { mutableIntStateOf(-1) }
-    var panels by remember { mutableStateOf(emptyList<FloatingPanel>()) }
+    var nextId by rememberSaveable { mutableIntStateOf(1) }
+    var focused by rememberSaveable { mutableIntStateOf(-1) }
+    var panels by rememberSaveable(stateSaver = floatingPanelsSaver) {
+        mutableStateOf(emptyList<FloatingPanel>())
+    }
     var windowNotice by remember { mutableStateOf("") }
     val moduleStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val density = LocalDensity.current
-    var wallpaperYaw by remember { mutableFloatStateOf(0f) }
-    var wallpaperPitch by remember { mutableFloatStateOf(0f) }
+    var wallpaperYaw by rememberSaveable { mutableFloatStateOf(0f) }
+    var wallpaperPitch by rememberSaveable { mutableFloatStateOf(0f) }
     var moduleMenuExpanded by remember { mutableStateOf(false) }
 
     fun openModule(module: String) {

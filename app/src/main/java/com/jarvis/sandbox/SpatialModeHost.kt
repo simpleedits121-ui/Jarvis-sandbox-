@@ -41,17 +41,20 @@ fun SpatialOSScreen(onExit: () -> Unit = {}, onOpenModule: (String) -> Unit = {}
     var launcherVisible by remember { mutableStateOf(true) }
     var launcherOffset by remember { mutableStateOf(Offset.Zero) }
     var pendingModule by remember { mutableStateOf<String?>(null) }
+    val spatialStateHolder = rememberSaveableStateHolder()
 
     Box(Modifier.fillMaxSize().background(Color(0xFF05080E))) {
         // Do not crossfade heavyweight camera/AR surfaces: only one spatial
         // runtime is composed at a time, avoiding overlapping camera + canvas work.
         if (mode == SpatialMode.TOUCH) {
-            TouchSpatialWorkspace(
-                onOpenModule = onOpenModule,
-                renderModule = renderModule,
-                initialModule = pendingModule,
-                onInitialModuleConsumed = { pendingModule = null }
-            )
+            spatialStateHolder.SaveableStateProvider("touch-workspace") {
+                TouchSpatialWorkspace(
+                    onOpenModule = onOpenModule,
+                    renderModule = renderModule,
+                    initialModule = pendingModule,
+                    onInitialModuleConsumed = { pendingModule = null }
+                )
+            }
         } else {
             ImmersiveARWorkspace(
                 onExit = { mode = SpatialMode.TOUCH },
