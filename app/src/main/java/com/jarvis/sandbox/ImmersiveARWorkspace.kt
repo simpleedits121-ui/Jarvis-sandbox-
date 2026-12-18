@@ -288,7 +288,8 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
                                 scaleToUnits = 0.7f,
                                 position = Position(0f, 0.38f, -0.18f),
                                 isEditable = true,
-                                autoAnimate = true
+                                autoAnimate = true,
+                                apply = { isPositionEditable = true }
                             )
                         }
                     }
