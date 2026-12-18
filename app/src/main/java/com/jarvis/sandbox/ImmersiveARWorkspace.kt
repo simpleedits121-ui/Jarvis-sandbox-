@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import io.github.sceneview.math.Position
 import io.github.sceneview.math.Rotation
+import io.github.sceneview.math.Scale
 import io.github.sceneview.rememberViewNodeManager
 import io.github.sceneview.rememberModelInstance
 import io.github.sceneview.ar.ARSceneView
@@ -81,6 +82,9 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
     var selectedModule by remember { mutableIntStateOf(0) }
     var commandPosition by remember { mutableStateOf(Offset(-0.42f, 1.45f)) }
     var commandScale by remember { mutableFloatStateOf(1f) }
+    var controlModelWithHands by remember { mutableStateOf(false) }
+    var modelPosition by remember { mutableStateOf(Offset(0f, 0.38f)) }
+    var modelScale by remember { mutableFloatStateOf(1f) }
     var modelReady by remember { mutableStateOf(false) }
     val landmarkerState = remember { mutableStateOf<HandLandmarker?>(null) }
     val worker = remember { Executors.newSingleThreadExecutor() }
@@ -215,15 +219,27 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
                                         if (isPinching && !isTwoHandScaling && wasPinching && previousPoint != null) {
                                             val dx = (currentPoint.x - previousPoint.x) * 1.8f
                                             val dy = (previousPoint.y - currentPoint.y) * 1.5f
-                                            commandPosition = Offset(
-                                                (commandPosition.x + dx).coerceIn(-1.15f, 1.15f),
-                                                (commandPosition.y + dy).coerceIn(0.75f, 2.15f)
-                                            )
+                                            if (controlModelWithHands && localModelPath != null) {
+                                                modelPosition = Offset(
+                                                    (modelPosition.x + dx * 0.7f).coerceIn(-1.2f, 1.2f),
+                                                    (modelPosition.y + dy * 0.7f).coerceIn(-0.1f, 1.5f)
+                                                )
+                                            } else {
+                                                commandPosition = Offset(
+                                                    (commandPosition.x + dx).coerceIn(-1.15f, 1.15f),
+                                                    (commandPosition.y + dy).coerceIn(0.75f, 2.15f)
+                                                )
+                                            }
                                         }
                                         if (twoHandSpan != null) {
                                             val previousSpan = lastTwoHandSpan.getAndSet(twoHandSpan)
                                             if (previousSpan != null && previousSpan > 0.01f) {
-                                                commandScale = (commandScale * (twoHandSpan / previousSpan)).coerceIn(0.65f, 1.5f)
+                                                val factor = twoHandSpan / previousSpan
+                                                if (controlModelWithHands && localModelPath != null) {
+                                                    modelScale = (modelScale * factor).coerceIn(0.3f, 2.0f)
+                                                } else {
+                                                    commandScale = (commandScale * factor).coerceIn(0.65f, 1.5f)
+                                                }
                                             }
                                         } else {
                                             lastTwoHandSpan.set(null)
@@ -235,7 +251,7 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
                                             isPinching -> "PINCH • move / select"
                                             else -> "Hand detected • point with index finger"
                                         }
-                                        if (isPinching && !isTwoHandScaling && !wasPinching) {
+                                        if (isPinching && !isTwoHandScaling && !wasPinching && !controlModelWithHands) {
                                             selectedModule = when {
                                                 x < 0.34f -> 0
                                                 x < 0.67f -> 1
@@ -286,7 +302,8 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
                             ModelNode(
                                 modelInstance = instance,
                                 scaleToUnits = 0.7f,
-                                position = Position(0f, 0.38f, -0.18f),
+                                position = Position(modelPosition.x, modelPosition.y, -0.18f),
+                                scale = Scale(x = modelScale, y = modelScale, z = modelScale),
                                 isEditable = true,
                                 autoAnimate = true,
                                 apply = { isPositionEditable = true }
@@ -364,6 +381,17 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
                 color = ArAccent,
                 fontSize = 9.sp
             )
+            if (localModelPath != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Switch(checked = controlModelWithHands, onCheckedChange = { controlModelWithHands = it })
+                    Text(
+                        if (controlModelWithHands) "Hands control GLB • pinch moves • two hands scale"
+                        else "Hands control JARVIS panels • enable to control GLB",
+                        color = ArMuted,
+                        fontSize = 9.sp
+                    )
+                }
+            }
         }
 
         handPoint?.let { point ->
