@@ -58,6 +58,7 @@ def test_cpu_worker_creates_scene_package_without_model():
     assert data["provider"] == "local_worker_fallback"
     action = data["actions"][0]["result"]
     from pathlib import Path
+    root = Path(__import__("jarvis_worker.main", fromlist=["APP_ROOT"]).APP_ROOT)
     project = Path(action["path"])
     assert (project / "scene_spec.json").is_file()
     assert (project / "scene_preview.obj").is_file()
