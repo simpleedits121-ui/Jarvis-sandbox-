@@ -51,6 +51,10 @@ class SpatialEngine:
         else:
             self.scene["objects"] = self.scene["objects"][-MAX_SCENE_OBJECTS:]
         self.log=self._load(self.log_path, {"events":[]})
+        if not isinstance(self.log.get("events"), list):
+            self.log["events"] = []
+        else:
+            self.log["events"] = self.log["events"][-500:]
     def _load(self,p,default):
         try:
             v=json.loads(p.read_text())
@@ -70,6 +74,8 @@ class SpatialEngine:
         self.log["events"]=self.log["events"][-500:]
     @_serialized
     def operation(self,op:dict[str,Any]):
+        if not isinstance(op, dict):
+            raise ValueError("Invalid operation")
         kind=op.get("operation")
         if kind=="create_primitive":
             typ=op.get("type","")
@@ -98,20 +104,24 @@ class SpatialEngine:
             self._save(); return obj
         if kind in ("transform","assign_material","rename","delete"):
             oid=op.get("object_id")
-            obj=next((x for x in self.scene["objects"] if x["id"]==oid),None)
+            obj=next((x for x in self.scene["objects"] if isinstance(x, dict) and x.get("id")==oid),None)
             if not obj: raise ValueError("Object not found")
             if kind=="transform":
                 tr=op.get("transform",{})
                 if not isinstance(tr, dict):
                     raise ValueError("Invalid transform")
-                if not isinstance(obj.get("transform"), dict):
-                    obj["transform"]={"position":[0,0,0],"rotation":[0,0,0]}
+                base_transform=obj.get("transform")
+                if not isinstance(base_transform, dict):
+                    base_transform={"position":[0,0,0],"rotation":[0,0,0]}
+                else:
+                    base_transform=copy.deepcopy(base_transform)
                 validated={}
                 if "position" in tr:
                     validated["position"]=_finite_vector(tr["position"],[0,0,0],"position",-100000,100000)
                 if "rotation" in tr:
                     validated["rotation"]=_finite_vector(tr["rotation"],[0,0,0],"rotation",-360000,360000)
-                obj["transform"].update(validated)
+                base_transform.update(validated)
+                obj["transform"]=base_transform
             elif kind=="assign_material":
                 mat=op.get("material",{})
                 if not isinstance(mat, dict):
@@ -166,6 +176,8 @@ class SpatialEngine:
           ("EyeGuideL","sphere",[-.11,2.18,.23],[.055,.075,.035],"face_detail"),
           ("EyeGuideR","sphere",[.11,2.18,.23],[.055,.075,.035],"face_detail")
         ]
+        if len(self.scene["objects"]) + len(specs) > MAX_SCENE_OBJECTS:
+            raise ValueError(f"Scene needs {len(specs)} free object slots; only {MAX_SCENE_OBJECTS - len(self.scene['objects'])} remain")
         for worker,detail in stages:
             self._event(worker,"inspect" if worker in ("surveyor","inspector") else "construct",detail)
             if worker=="structural_builder":

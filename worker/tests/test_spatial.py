@@ -219,3 +219,55 @@ def test_material_rejects_non_object_payload(tmp_path):
             "object_id": obj["id"],
             "material": ["not", "an", "object"],
         })
+
+
+
+def test_operation_rejects_non_object_payload(tmp_path):
+    engine = SpatialEngine(tmp_path)
+    with pytest.raises(ValueError, match="Invalid operation"):
+        engine.operation(["not", "an", "operation"])
+
+
+def test_malformed_saved_objects_do_not_crash_object_lookup(tmp_path):
+    import json
+
+    spatial_dir = tmp_path / "spatial"
+    spatial_dir.mkdir()
+    (spatial_dir / "scene.json").write_text(json.dumps({
+        "scene_id": "main",
+        "version": 1,
+        "objects": [None, "invalid", {"name": "LegacyWithoutId"}],
+    }))
+    engine = SpatialEngine(tmp_path)
+    with pytest.raises(ValueError, match="Object not found"):
+        engine.operation({"operation": "rename", "object_id": "missing", "name": "Safe"})
+
+
+def test_invalid_transform_does_not_repair_or_mutate_existing_transform(tmp_path):
+    engine = SpatialEngine(tmp_path)
+    obj = engine.operation({"operation": "create_primitive", "type": "cube"})
+    obj["transform"] = "corrupt"
+    before = engine.snapshot()["scene"]["objects"][0]["transform"]
+    with pytest.raises(ValueError, match="finite numbers"):
+        engine.operation({
+            "operation": "transform",
+            "object_id": obj["id"],
+            "transform": {"position": [0, float("nan"), 0]},
+        })
+    assert engine.snapshot()["scene"]["objects"][0]["transform"] == before
+
+
+def test_demo_build_checks_capacity_before_mutating_scene(tmp_path):
+    from jarvis_worker.spatial.engine import MAX_SCENE_OBJECTS
+
+    engine = SpatialEngine(tmp_path)
+    engine.scene["objects"] = [
+        {"id": str(i), "name": f"Existing-{i}"}
+        for i in range(MAX_SCENE_OBJECTS - 8)
+    ]
+    before_objects = engine.snapshot()["scene"]["objects"]
+    before_events = engine.snapshot()["recent_events"]
+    with pytest.raises(ValueError, match="free object slots"):
+        engine.build_demo("Build")
+    assert engine.snapshot()["scene"]["objects"] == before_objects
+    assert engine.snapshot()["recent_events"] == before_events
