@@ -328,3 +328,58 @@ def test_swarm_batch_api_runs_tasks_and_rejects_duplicates():
         "task_ids": [first["task_id"], first["task_id"]]
     })
     assert duplicate.status_code == 400
+
+def test_spatial_glb_export_api_returns_binary_model():
+    response = client.post("/api/v1/spatial/operations", json={
+        "operation": "create_primitive", "type": "cube", "name": "ExportCube"
+    })
+    assert response.status_code == 200
+    exported = client.get("/api/v1/spatial/export/glb")
+    assert exported.status_code == 200
+    assert exported.headers["content-type"].startswith("model/gltf-binary")
+    assert exported.content[:4] == b"glTF"
+
+
+def test_spatial_export_mesh_winding_matches_vertex_normals():
+    from jarvis_worker.spatial.export import _geometry, ALLOWED_TYPES
+
+    for kind in ALLOWED_TYPES:
+        vertices, normals, indices = _geometry(kind)
+        for offset in range(0, len(indices), 3):
+            a, b, c = (vertices[indices[offset + i]] for i in range(3))
+            ab = tuple(b[i] - a[i] for i in range(3))
+            ac = tuple(c[i] - a[i] for i in range(3))
+            cross = (
+                ab[1] * ac[2] - ab[2] * ac[1],
+                ab[2] * ac[0] - ab[0] * ac[2],
+                ab[0] * ac[1] - ab[1] * ac[0],
+            )
+            if sum(value * value for value in cross) < 1e-10:
+                continue
+            average = tuple(
+                sum(normals[indices[offset + j]][axis] for j in range(3)) / 3
+                for axis in range(3)
+            )
+            assert sum(cross[axis] * average[axis] for axis in range(3)) > 0, kind
+
+
+def test_spatial_export_supports_all_primitive_types(tmp_path):
+    import json
+    import struct
+    from jarvis_worker.spatial.export import export_scene, ALLOWED_TYPES
+
+    scene = {"objects": [
+        {"id": str(i), "name": kind, "type": kind, "scale": [0.5, 0.7, 0.5],
+         "transform": {"position": [i, 0, 0], "rotation": [0, 0, 0]},
+         "material": {"base_color": [0.2, 0.4, 0.8, 1], "roughness": 0.4}}
+        for i, kind in enumerate(sorted(ALLOWED_TYPES))
+    ]}
+    target = tmp_path / "all-primitives.glb"
+    report = export_scene(scene, target)
+    data = target.read_bytes()
+    json_length = struct.unpack_from("<I", data, 12)[0]
+    document = json.loads(data[20:20 + json_length].decode().strip())
+    assert report["objects"] == len(ALLOWED_TYPES)
+    assert len(document["nodes"]) == len(ALLOWED_TYPES)
+    assert len(document["meshes"]) == len(ALLOWED_TYPES)
+    assert all(node.get("rotation") and node.get("scale") for node in document["nodes"])
