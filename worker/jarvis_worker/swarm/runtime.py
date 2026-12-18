@@ -170,6 +170,9 @@ class SwarmRuntime:
                     results[task_id] = future.result()
                 except KeyError:
                     results[task_id] = {"task_id": task_id, "status": "not_found", "error": "Task not found"}
+                except Exception as exc:
+                    results[task_id] = {"task_id": task_id, "status": "error",
+                                        "error": f"Task execution failed: {type(exc).__name__}"}
 
         ordered = [results[task_id] for task_id in task_ids]
         completed = sum(item.get("status") in ("review", "completed") for item in ordered)
