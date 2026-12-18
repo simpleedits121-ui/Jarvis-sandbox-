@@ -139,7 +139,6 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
                     }
                     taskDetail = lines.joinToString("\n").take(12000)
                     selectedTaskId = queued.first().id
-                    val rows = json.optJSONArray("results")
                     var modelReviewed = 0
                     if (rows != null) for (i in 0 until rows.length()) {
                         if (rows.optJSONObject(i)?.optBoolean("reasoning_available", false) == true) modelReviewed++

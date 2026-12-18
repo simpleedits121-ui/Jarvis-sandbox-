@@ -12,7 +12,7 @@ from .store import SwarmStore
 
 
 class SwarmRuntime:
-    """Offline coordination runtime; it does not claim neural reasoning or Blender control."""
+    """Bounded parallel worker runtime with an optional single-slot local-model supervisor."""
 
     def __init__(self, workspace: Path,
                  model_review: Callable[[str, list[dict[str, str]]], Awaitable[str]] | None = None):
