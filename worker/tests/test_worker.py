@@ -579,8 +579,8 @@ def test_swarm_agent_lifecycle_persists_and_enforces_safe_transitions(tmp_path):
         runtime.set_agent_lifecycle("geometry", "pause")
     runtime._end_agent_work("geometry")
     assert runtime.set_agent_lifecycle("geometry", "pause")["status"] == "paused"
-    with pytest.raises(ValueError, match="Cannot resume"):
-        runtime.set_agent_lifecycle("geometry", "retire")
+    with pytest.raises(ValueError, match="Cannot pause"):
+        runtime.set_agent_lifecycle("geometry", "pause")
     assert runtime.set_agent_lifecycle("geometry", "resume")["status"] == "idle"
     assert runtime.set_agent_lifecycle("geometry", "retire")["status"] == "retired"
     assert runtime.set_agent_lifecycle("geometry", "activate")["status"] == "idle"
