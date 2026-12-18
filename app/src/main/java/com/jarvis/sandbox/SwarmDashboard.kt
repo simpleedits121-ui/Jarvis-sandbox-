@@ -42,13 +42,13 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
         busy = true
         thread {
             val result = runCatching {
-                val a = agentHttp(workerUrl, "/api/v1/swarm/agents", workerToken, "GET").optJSONArray("agents")
-                val t = agentHttp(workerUrl, "/api/v1/swarm/tasks?limit=30", workerToken, "GET").optJSONArray("tasks")
+                val a = agentHttp(workerUrl, "/api/v1/swarm/agents", workerToken, "GET", requestScope = requestScope).optJSONArray("agents")
+                val t = agentHttp(workerUrl, "/api/v1/swarm/tasks?limit=30", workerToken, "GET", requestScope = requestScope).optJSONArray("tasks")
                 val aa = buildList { if (a != null) for (i in 0 until a.length()) { val x = a.optJSONObject(i) ?: continue; add(SwarmAgentUi(x.optString("agent_id"), x.optString("name"), x.optString("role"), x.optString("objective"))) } }
                 val tt = buildList { if (t != null) for (i in 0 until t.length()) { val x = t.optJSONObject(i) ?: continue; val s = x.optJSONArray("subtasks"); var count = 0; var done = 0; if (s != null) for (j in 0 until s.length()) { count++; if (s.optJSONObject(j)?.optString("status") == "completed") done++ }; add(SwarmTaskUi(x.optString("task_id"), x.optString("goal"), x.optString("status"), count, done, x.optJSONObject("review")?.optString("note") ?: "")) } }
                 aa to tt
             }
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
+            requestScope.postMain {
                 result.onSuccess { (aa, tt) -> agents = aa; tasks = tt; status = "Worker connected • ${aa.size} agents • ${tt.size} tasks" }
                     .onFailure { status = "Worker connection failed: ${it.message}" }
                 busy = false
@@ -61,7 +61,7 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
         if (text.length < 3 || busy) return
         busy = true
         thread {
-            val result = runCatching { agentHttp(workerUrl, "/api/v1/swarm/tasks", workerToken, "POST", JSONObject().put("goal", text)) }
+            val result = runCatching { agentHttp(workerUrl, "/api/v1/swarm/tasks", workerToken, "POST", JSONObject(, requestScope = requestScope).put("goal", text)) }
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 result.onSuccess { status = "Task queued • ${it.optString("task_id").take(8)}"; goal = ""; refresh() }
                     .onFailure { status = "Could not create task: ${it.message}"; busy = false }
@@ -74,7 +74,7 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
         busy = true
         forgeStatus = "Generating character meshes locally…"
         thread {
-            val result = runCatching { agentHttp(workerUrl, "/api/v1/character/generate", workerToken, "POST", JSONObject().put("character", "rem-inspired")) }
+            val result = runCatching { agentHttp(workerUrl, "/api/v1/character/generate", workerToken, "POST", JSONObject(, requestScope = requestScope).put("character", "rem-inspired")) }
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 result.onSuccess { json ->
                     val report = json.optJSONObject("report")
@@ -97,7 +97,7 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
     fun runTask(task: SwarmTaskUi) {
         busy = true
         thread {
-            val result = runCatching { agentHttp(workerUrl, "/api/v1/swarm/tasks/${task.id}/run", workerToken, "POST") }
+            val result = runCatching { agentHttp(workerUrl, "/api/v1/swarm/tasks/${task.id}/run", workerToken, "POST", requestScope = requestScope) }
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 result.onSuccess { json ->
                     val lines = mutableListOf<String>()

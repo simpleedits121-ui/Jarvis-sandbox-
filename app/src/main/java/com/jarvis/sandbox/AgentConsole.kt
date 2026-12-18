@@ -87,9 +87,9 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
         val token = workerToken
         thread {
             val result = runCatching {
-                agentHttp(base, "/api/v1/agent/approvals", token, "GET")
+                agentHttp(base, "/api/v1/agent/approvals", token, "GET", requestScope = requestScope)
             }
-            mainHandler.post {
+            requestScope.post(mainHandler) {
                 approvals.clear()
                 result.getOrNull()?.optJSONArray("approvals")?.let { array ->
                     for (i in 0 until array.length()) {
@@ -106,7 +106,7 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
         val base = workerUrl
         val token = workerToken
         thread {
-            val result = runCatching { agentHttp(base, "/api/v1/agent/config", token, "GET") }
+            val result = runCatching { agentHttp(base, "/api/v1/agent/config", token, "GET", requestScope = requestScope) }
             mainHandler.post {
                 result.onSuccess { json ->
                     localBase = json.optString("local_base_url", localBase)
@@ -129,7 +129,7 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
             val body = JSONObject()
                 .put("local_base_url", localUrl)
                 .put("local_model", localId)
-            val result = runCatching { agentHttp(base, "/api/v1/agent/config", token, "POST", body) }
+            val result = runCatching { agentHttp(base, "/api/v1/agent/config", token, "POST", body, requestScope) }
             mainHandler.post {
                 result.onSuccess { json ->
                     configStatus = "Saved local GGUF settings on this device • no cloud fallback"
@@ -153,7 +153,7 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
         }
         thread {
             val body = JSONObject().put("message", prompt).put("history", history)
-            val result = runCatching { agentHttp(base, "/api/v1/agent/chat", token, "POST", body) }
+            val result = runCatching { agentHttp(base, "/api/v1/agent/chat", token, "POST", body, requestScope) }
             mainHandler.post {
                 result.onSuccess { json ->
                     val reply = json.optString("reply", "Task completed.")
@@ -195,7 +195,7 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
         val token = workerToken
         thread {
             val body = JSONObject().put("approved", approved)
-            val result = runCatching { agentHttp(base, "/api/v1/agent/approvals/$id", token, "POST", body) }
+            val result = runCatching { agentHttp(base, "/api/v1/agent/approvals/$id", token, "POST", body, requestScope) }
             mainHandler.post {
                 result.onSuccess { json ->
                     messages.add(AgentChatLine("assistant", json.optString("result", if (approved) "Approved." else "Rejected.")))
@@ -301,12 +301,38 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
     }
 }
 
-private val activeWorkerConnections = java.util.concurrent.ConcurrentHashMap.newKeySet<HttpURLConnection>()
+internal class WorkerRequestScope {
+    @Volatile private var cancelled = false
+    private val connections = java.util.concurrent.ConcurrentHashMap.newKeySet<HttpURLConnection>()
+    val isActive: Boolean get() = !cancelled
 
-/** Interrupt network work when its owning screen is removed or suspended. */
-internal fun cancelWorkerRequests() {
-    activeWorkerConnections.toList().forEach { connection ->
-        runCatching { connection.disconnect() }
+    fun track(connection: HttpURLConnection) {
+        if (cancelled) {
+            connection.disconnect()
+            throw java.util.concurrent.CancellationException("Module is no longer active")
+        }
+        connections.add(connection)
+        if (cancelled && connections.remove(connection)) {
+            connection.disconnect()
+            throw java.util.concurrent.CancellationException("Module is no longer active")
+        }
+    }
+
+    fun release(connection: HttpURLConnection) { connections.remove(connection) }
+
+    fun cancel() {
+        cancelled = true
+        connections.toList().forEach { connection ->
+            if (connections.remove(connection)) runCatching { connection.disconnect() }
+        }
+    }
+
+    fun post(handler: Handler, action: () -> Unit) {
+        handler.post { if (isActive) action() }
+    }
+
+    fun postMain(action: () -> Unit) {
+        Handler(Looper.getMainLooper()).post { if (isActive) action() }
     }
 }
 
@@ -329,8 +355,9 @@ internal fun agentHttp(
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
         }
     }
-    activeWorkerConnections.add(connection)
+    requestScope.track(connection)
     try {
+        if (!requestScope.isActive) throw java.util.concurrent.CancellationException("Module is no longer active")
         if (body != null) connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
         val code = connection.responseCode
         val stream = if (code in 200..299) connection.inputStream else connection.errorStream
@@ -338,7 +365,7 @@ internal fun agentHttp(
         if (code !in 200..299) throw IllegalStateException("HTTP $code: $text")
         return JSONObject(text)
     } finally {
-        activeWorkerConnections.remove(connection)
+        requestScope.release(connection)
         connection.disconnect()
     }
 }

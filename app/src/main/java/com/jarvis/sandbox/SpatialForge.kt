@@ -63,8 +63,8 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String) {
     fun refresh() {
         busy = true
         thread {
-            val r = runCatching { agentHttp(workerUrl, "/api/v1/spatial/scene", workerToken, "GET") }
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
+            val r = runCatching { agentHttp(workerUrl, "/api/v1/spatial/scene", workerToken, "GET", requestScope = requestScope) }
+            requestScope.postMain {
                 r.onSuccess { j ->
                     val scene = j.optJSONObject("scene")
                     val arr = scene?.optJSONArray("objects")
@@ -100,7 +100,7 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String) {
         status = "Construction workers are building..."
         thread {
             val r = runCatching {
-                agentHttp(workerUrl, "/api/v1/spatial/nano-build", workerToken, "POST", JSONObject().put("goal", goal))
+                agentHttp(workerUrl, "/api/v1/spatial/nano-build", workerToken, "POST", JSONObject(, requestScope = requestScope).put("goal", goal))
             }
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 r.onSuccess { j ->
