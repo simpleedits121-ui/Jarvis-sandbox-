@@ -496,9 +496,15 @@ def swarm_task_messages(task_id: str, authorization: str | None = Header(default
     return {"messages": SWARM.messages(task_id)}
 
 @app.get("/api/v1/swarm/world")
-def swarm_world_state(authorization: str | None = Header(default=None)):
+def swarm_world_state(task_id: str | None = None, entity_id: str | None = None,
+                      agent_id: str | None = None, kind: str | None = None,
+                      limit: int = 200,
+                      authorization: str | None = Header(default=None)):
     auth(authorization)
-    return SWARM.world_state()
+    try:
+        return SWARM.world_state(task_id, entity_id, agent_id, kind, limit)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 @app.post("/api/v1/swarm/world/facts")
 def swarm_record_world_fact(req: SwarmWorldFactRequest, authorization: str | None = Header(default=None)):
