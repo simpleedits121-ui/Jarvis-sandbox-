@@ -1,6 +1,7 @@
 package com.jarvis.sandbox
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -22,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
+import org.json.JSONArray
 import java.net.URL
 import android.os.Handler
 import android.os.Looper
@@ -67,6 +69,7 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
     var goal by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Construct a Rem-inspired humanoid blockout") }
     var status by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Nano-Builder ready. Connect to the local Termux worker.") }
     var objects by remember { mutableStateOf(listOf<ForgePart>()) }
+    var selectedObjectId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var events by remember { mutableStateOf(listOf<String>()) }
     var busy by remember { mutableStateOf(false) }
     var yaw by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(-0.55f) }
@@ -111,6 +114,54 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
                 busy = false
             }
         }
+    }
+
+    fun runSceneOperation(body: JSONObject, successMessage: String, selectCreated: Boolean = false) {
+        if (busy) return
+        busy = true
+        thread {
+            val result = runCatching {
+                agentHttp(workerUrl, "/api/v1/spatial/operations", workerToken, "POST", body, requestScope = requestScope)
+            }
+            requestScope.postMain {
+                result.onSuccess { json ->
+                    status = successMessage
+                    if (selectCreated) {
+                        selectedObjectId = json.optJSONObject("object")?.optString("id")?.takeIf { it.isNotBlank() }
+                    }
+                }.onFailure { status = "Scene operation failed: ${it.message}" }
+                busy = false
+                refresh()
+            }
+        }
+    }
+
+    fun createPrimitive(type: String) {
+        val ordinal = objects.size + 1
+        val params = JSONObject()
+        val dimensions = JSONArray().put(0.28).put(0.28).put(0.28)
+        if (type == "sphere") params.put("radius", dimensions) else params.put("size", dimensions)
+        val position = JSONArray().put(((ordinal % 4) - 1.5) * 0.65).put(0.35).put(0.0)
+        val transform = JSONObject().put("position", position).put("rotation", JSONArray().put(0).put(0).put(0))
+        val body = JSONObject().put("operation", "create_primitive").put("type", type)
+            .put("name", "${type.replaceFirstChar { it.uppercase() }}_${ordinal}")
+            .put("parameters", params).put("transform", transform)
+        runSceneOperation(body, "Created $type • local scene updated", selectCreated = true)
+    }
+
+    fun nudgeSelected(dx: Float, dy: Float, dz: Float) {
+        val part = objects.firstOrNull { it.id == selectedObjectId } ?: return
+        val position = JSONArray().put(part.x + dx).put(part.y + dy).put(part.z + dz)
+        val body = JSONObject().put("operation", "transform").put("object_id", part.id)
+            .put("transform", JSONObject().put("position", position))
+        runSceneOperation(body, "Moved ${part.name}")
+    }
+
+    fun deleteSelected() {
+        val id = selectedObjectId ?: return
+        val body = JSONObject().put("operation", "delete").put("object_id", id)
+        selectedObjectId = null
+        runSceneOperation(body, "Deleted selected component")
     }
 
     fun build() {
@@ -170,10 +221,51 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
                 Text(status, color = Color.White, fontSize = 12.sp)
             }
         }
-        Text("SCENE COMPONENTS • ${objects.size}", color = Color(0xFF55D6FF), fontWeight = FontWeight.Bold)
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF102438))) {
+            Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Text("PRIMITIVE PALETTE", color = Color(0xFF55D6FF), fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    listOf("cube", "sphere", "cylinder").forEach { type ->
+                        OutlinedButton(onClick = { createPrimitive(type) }, enabled = !busy, modifier = Modifier.weight(1f)) {
+                            Text(type.replaceFirstChar { it.uppercase() }, fontSize = 9.sp)
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    listOf("capsule", "plane").forEach { type ->
+                        OutlinedButton(onClick = { createPrimitive(type) }, enabled = !busy, modifier = Modifier.weight(1f)) {
+                            Text(type.replaceFirstChar { it.uppercase() }, fontSize = 9.sp)
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                }
+                val selected = objects.firstOrNull { it.id == selectedObjectId }
+                if (selected != null) {
+                    Text("SELECTED • ${selected.name}", color = Color.White, fontSize = 10.sp)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("-X" to Triple(-0.1f,0f,0f), "+X" to Triple(0.1f,0f,0f),
+                            "-Y" to Triple(0f,-0.1f,0f), "+Y" to Triple(0f,0.1f,0f),
+                            "-Z" to Triple(0f,0f,-0.1f), "+Z" to Triple(0f,0f,0.1f)).take(3).forEach { (label, delta) ->
+                            TextButton(onClick = { nudgeSelected(delta.first, delta.second, delta.third) }, enabled = !busy, modifier = Modifier.weight(1f)) { Text(label) }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("-Y" to Triple(0f,-0.1f,0f), "+Y" to Triple(0f,0.1f,0f),
+                            "-Z" to Triple(0f,0f,-0.1f), "+Z" to Triple(0f,0f,0.1f)).forEach { (label, delta) ->
+                            TextButton(onClick = { nudgeSelected(delta.first, delta.second, delta.third) }, enabled = !busy, modifier = Modifier.weight(1f)) { Text(label) }
+                        }
+                        TextButton(onClick = { deleteSelected() }, enabled = !busy, modifier = Modifier.weight(1.2f)) { Text("Delete", color = Color(0xFFFF8A8A)) }
+                    }
+                }
+            }
+        }
+        Text("SCENE COMPONENTS • ${objects.size} • TAP TO SELECT", color = Color(0xFF55D6FF), fontWeight = FontWeight.Bold)
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             items(objects, key = { it.id }) { part ->
-                Text("▣  ${part.name}  ·  ${part.type}", color = Color.White, modifier = Modifier.fillMaxWidth().padding(horizontal = 7.dp, vertical = 5.dp), fontSize = 13.sp)
+                Text("▣  ${part.name}  ·  ${part.type}",
+                    color = if (part.id == selectedObjectId) Color(0xFF55D6FF) else Color.White,
+                    modifier = Modifier.fillMaxWidth().clickable { selectedObjectId = part.id }.padding(horizontal = 7.dp, vertical = 5.dp),
+                    fontSize = 13.sp)
             }
             if (events.isNotEmpty()) item { Text("WORKER ACTIVITY", color = Color(0xFF55D6FF), fontWeight = FontWeight.Bold) }
             items(events) { event -> Text("✦  $event", color = Color(0xFFB7C6D8), fontSize = 11.sp, modifier = Modifier.padding(5.dp)) }
