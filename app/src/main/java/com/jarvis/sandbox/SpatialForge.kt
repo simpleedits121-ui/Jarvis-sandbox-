@@ -77,7 +77,7 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String) {
                 r.onSuccess { j ->
                     val scene = j.optJSONObject("scene")
                     val arr = scene?.optJSONArray("objects")
-                    objects = (0 until (arr?.length() ?: 0)).mapNotNull { i ->
+                    objects = (0 until minOf(arr?.length() ?: 0, 512)).mapNotNull { i ->
                         val o = arr?.optJSONObject(i) ?: return@mapNotNull null
                         val tr = o.optJSONObject("transform")
                         val pos = tr?.optJSONArray("position")
@@ -97,7 +97,12 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String) {
                     events = (0 until (ev?.length() ?: 0)).mapNotNull { i ->
                         ev?.optJSONObject(i)?.let { "${it.optString("worker")}: ${it.optString("detail")}" }
                     }.takeLast(12).reversed()
-                    status = "Local scene loaded • ${objects.size} editable components"
+                    val totalObjects = arr?.length() ?: 0
+                    status = if (totalObjects > objects.size) {
+                        "Local scene loaded • showing latest ${objects.size} of $totalObjects components"
+                    } else {
+                        "Local scene loaded • ${objects.size} editable components"
+                    }
                 }.onFailure { status = "Worker unavailable: ${it.message}" }
                 busy = false
             }
@@ -151,7 +156,7 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String) {
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF14283B))) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("BOSS ORDER", color = Color(0xFF55D6FF), fontWeight = FontWeight.Bold)
-                OutlinedTextField(value = goal, onValueChange = { goal = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Construction objective") })
+                OutlinedTextField(value = goal, onValueChange = { goal = it.take(2000) }, modifier = Modifier.fillMaxWidth(), label = { Text("Construction objective") }, maxLines = 4)
                 Button(onClick = { build() }, enabled = !busy && goal.length >= 3, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.RocketLaunch, null); Spacer(Modifier.width(7.dp)); Text("Start Nano-Construction")
                 }
