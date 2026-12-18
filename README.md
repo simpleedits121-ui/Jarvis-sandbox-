@@ -88,3 +88,16 @@ Character Forge exports a 17-joint humanoid skeleton and per-vertex skin weights
 The **Spatial OS** entry opens a separate 2.5D workspace without replacing the existing Spatial Forge. It provides movable floating panels for AI command, project status and a viewport placeholder. Use one-finger drag to move a panel, pinch to scale it, and a two-finger twist to rotate it. Minimized panels can be restored from the bottom dock; new panels can be added and the layout reset.
 
 This milestone is a screen-space spatial UI prototype for a normal Android phone. It is **not** room-anchored AR, a VR headset environment, or camera-based hand tracking. Those require separate AR/hand-tracking integrations and device capability checks. Existing Forge, Swarm, worker and Character Forge modules remain intact.
+
+
+## Spatial OS progress — parallel work and local app launch
+
+The touch-first desktop supports bounded on-demand application windows. The **Apps** module discovers launchable apps through Android's launcher intent visibility and opens them using Android's normal activity/task system. Third-party app surfaces are not embedded inside JARVIS windows; Android retains ownership of those activities.
+
+## NanoSwarm parallel execution
+
+Independent specialists now execute concurrently. The batch endpoint `POST /api/v1/swarm/tasks/run-batch` accepts up to five queued task IDs, runs at most two tasks simultaneously, and shares a four-worker semaphore across all agent work. The supervisor runs after its task's specialists complete. Offline coordination is still deterministic: it does not claim neural reasoning, image understanding or autonomous mesh generation.
+
+## Spatial Forge GLB export
+
+The Spatial Forge can export its local scene at `GET /api/v1/spatial/export/glb`. The exporter writes a glTF 2.0 binary (GLB) containing the supported primitive meshes, per-object transforms, vertex normals and PBR base-colour/roughness values. Export is local and does not require an image-to-3D provider. Capsule geometry is a lightweight procedural approximation; UV texture maps and advanced sculpted topology remain future work.
