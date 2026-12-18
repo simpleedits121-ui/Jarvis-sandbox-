@@ -176,6 +176,9 @@ private fun ForgeViewport(
 ) {
     val faceBuffer = remember { Array(128 * FORGE_CUBE_FACES.size) { ForgeFaceBuffer() } }
     val facePath = remember { Path() }
+    val projectedX = remember { FloatArray(FORGE_CUBE_VERTICES.size) }
+    val projectedY = remember { FloatArray(FORGE_CUBE_VERTICES.size) }
+    val projectedDepth = remember { FloatArray(FORGE_CUBE_VERTICES.size) }
     Canvas(modifier.pointerInput(Unit) {
         detectTransformGestures { _, pan, gestureZoom, _ -> onGesture(pan.x, pan.y, gestureZoom) }
     }) {
@@ -207,17 +210,28 @@ private fun ForgeViewport(
                 "limb" -> Color(0xFF7BB7D8)
                 else -> Color(0xFF55D6FF)
             }
-            val pts = FORGE_CUBE_VERTICES.map { v ->
-                project(part.x + v[0] * part.sx, part.y + v[1] * part.sy, part.z + v[2] * part.sz)
+            for (vertexIndex in FORGE_CUBE_VERTICES.indices) {
+                val vertex = FORGE_CUBE_VERTICES[vertexIndex]
+                val worldX = part.x + vertex[0] * part.sx
+                val worldY = part.y + vertex[1] * part.sy
+                val worldZ = part.z + vertex[2] * part.sz
+                val rotatedX = worldX * cos(yaw) - worldZ * sin(yaw)
+                val rotatedZ = worldX * sin(yaw) + worldZ * cos(yaw)
+                val rotatedY = worldY * cos(pitch) - rotatedZ * sin(pitch)
+                val depth = worldY * sin(pitch) + rotatedZ * cos(pitch)
+                val perspective = (4.8f / (4.8f + depth * 0.12f)).coerceIn(0.72f, 1.3f)
+                projectedX[vertexIndex] = cx + rotatedX * unit * perspective
+                projectedY[vertexIndex] = cy - rotatedY * unit * perspective
+                projectedDepth[vertexIndex] = depth
             }
             FORGE_CUBE_FACES.forEachIndexed { index, q ->
                 val face = faceBuffer[faceCount++]
                 var depth = 0f
                 for (corner in 0..3) {
-                    val projected = pts[q[corner]]
-                    face.coordinates[corner * 2] = projected.first.x
-                    face.coordinates[corner * 2 + 1] = projected.first.y
-                    depth += projected.second
+                    val vertexIndex = q[corner]
+                    face.coordinates[corner * 2] = projectedX[vertexIndex]
+                    face.coordinates[corner * 2 + 1] = projectedY[vertexIndex]
+                    depth += projectedDepth[vertexIndex]
                 }
                 face.depth = depth * 0.25f
                 val shade = when (index) { 0, 1 -> 0.72f; 2, 3 -> 1f; else -> 0.84f }
