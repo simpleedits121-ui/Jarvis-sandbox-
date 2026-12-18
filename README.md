@@ -109,3 +109,8 @@ The Forge now includes a local primitive palette for cube, sphere, cylinder, cap
 
 
 After a GLB export, Spatial Forge can load the saved file into an interactive Filament/SceneView viewport for real 3D inspection. The lightweight Canvas blockout remains the default view and is used while the scene is being edited; the GLB preview is opt-in through export.
+
+
+## Local GGUF model discovery
+
+The Agent Console can query the configured OpenAI-compatible local inference server's `/models` endpoint, display discovered model IDs and let the user select one before saving settings. Discovery has a short timeout and never falls back to a cloud provider; an unavailable server is reported explicitly.
