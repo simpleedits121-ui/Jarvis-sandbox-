@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -26,7 +27,7 @@ Available tools:
 - read_text_file: {\"name\":\"relative/path\"}; read a small text file in the workspace.
 - create_text_file: {\"name\":\"file.txt\",\"content\":\"...\"}; create a NEW text file. Existing files require user approval to overwrite.
 - create_blender_scene: {\"name\":\"anime_lab\",\"description\":\"...\"}; creates a Blender Python build script and OBJ/MTL preview.
-- create_spatial_scene: {\"name\":\"anime_lab\",\"description\":\"...\"}; creates an editable local Spatial Forge scene and exports a GLB without cloud inference.
+- create_spatial_scene: {\"name\":\"anime_lab\",\"description\":\"...\",\"objects\":[{\"name\":\"Desk\",\"type\":\"cube|sphere|cylinder|capsule|plane\",\"position\":[0,0,0],\"size\":[1,1,1],\"color\":[0.4,0.6,0.8,1]}]}; creates an editable local Spatial Forge scene and exports a GLB without cloud inference. Provide up to 32 well-spaced objects when you can plan a custom layout; otherwise omit objects to use a procedural preset.
 - delete_file: {\"name\":\"relative/path\"}; always asks user approval before deletion.
 - run_blender_project: {\"name\":\"project-folder\"}; always asks user approval. Only works if a Blender executable is available to the Termux worker.
 Return ONLY a JSON object: {\"reply\":\"short natural language response\",\"actions\":[{\"tool\":\"tool_name\",\"arguments\":{}}]}.
@@ -216,7 +217,8 @@ def run_approved_action(root: Path, action: str, args: dict[str, Any]) -> dict[s
 
 
 def build_spatial_scene(root: Path, name: str, description: str,
-                        spatial_engine: SpatialEngine | None = None) -> dict[str, Any]:
+                        spatial_engine: SpatialEngine | None = None,
+                        objects: Any = None) -> dict[str, Any]:
     """Create an editable, offline primitive scene and export it as GLB."""
     engine = spatial_engine or SpatialEngine(root)
     safe_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(name or "jarvis_scene")).strip("_")[:48] or "jarvis_scene"
@@ -229,7 +231,66 @@ def build_spatial_scene(root: Path, name: str, description: str,
     screen_color = [0.10, 0.65, 0.88, 1.0]
     accent_color = [0.20, 0.85, 0.72, 1.0]
 
-    if any(word in lower for word in ("lab", "laboratory", "science", "research")):
+    custom_specs = []
+    if objects is not None:
+        if not isinstance(objects, list):
+            raise ValueError("Custom scene objects must be a list")
+        if len(objects) > 32:
+            raise ValueError("Custom scene layout is limited to 32 objects")
+        allowed_types = {"cube", "sphere", "cylinder", "capsule", "plane"}
+
+        def finite_vector(value, label, low, high, absolute=False):
+            if not isinstance(value, (list, tuple)) or len(value) != 3:
+                raise ValueError(f"Invalid custom object {label}")
+            result = []
+            for component in value:
+                if isinstance(component, bool):
+                    raise ValueError(f"Invalid custom object {label}")
+                try:
+                    number = float(component)
+                except (TypeError, ValueError, OverflowError):
+                    raise ValueError(f"Invalid custom object {label}")
+                if not math.isfinite(number):
+                    raise ValueError(f"Invalid custom object {label}")
+                if absolute:
+                    number = abs(number)
+                result.append(max(low, min(high, number)))
+            return result
+
+        for index, item in enumerate(objects):
+            if not isinstance(item, dict):
+                raise ValueError("Each custom scene object must be an object")
+            kind = str(item.get("type", "cube")).lower()
+            if kind not in allowed_types:
+                raise ValueError(f"Unsupported custom primitive type: {kind}")
+            object_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(item.get("name") or f"Part_{index+1}")).strip("_")[:40] or f"Part_{index+1}"
+            position = finite_vector(item.get("position", [0,0,0]), "position", -50, 50)
+            size = finite_vector(item.get("size", [0.25,0.25,0.25]), "size", 0.01, 10, absolute=True)
+            color = item.get("color", [0.65,0.72,0.82,1.0])
+            if not isinstance(color, (list, tuple)) or len(color) not in (3,4):
+                raise ValueError("Invalid custom object color")
+            channels = []
+            for channel in color:
+                if isinstance(channel, bool):
+                    raise ValueError("Invalid custom object color")
+                try:
+                    channel = float(channel)
+                except (TypeError, ValueError, OverflowError):
+                    raise ValueError("Invalid custom object color")
+                if not math.isfinite(channel):
+                    raise ValueError("Invalid custom object color")
+                channels.append(max(0.0, min(1.0, channel)))
+            if len(channels) == 3:
+                channels.append(1.0)
+            custom_specs.append((object_name, kind, position, size, channels))
+
+        if not custom_specs:
+            raise ValueError("Custom scene layout must contain at least one object")
+
+    if custom_specs:
+        preset = "custom_local_model_layout"
+        specs = custom_specs
+    elif any(word in lower for word in ("lab", "laboratory", "science", "research")):
         preset = "laboratory"
         specs = [
             ("Floor", "plane", [0,0,0], [4,0.1,4], floor_color),
@@ -365,7 +426,7 @@ def execute_tool(root: Path, tool: str, args: dict[str, Any], spatial_engine: Sp
     if tool == "create_spatial_scene":
         name = str(args.get("name") or "jarvis_scene")
         description = str(args.get("description") or "A stylized cinematic room")[:1000]
-        result = build_spatial_scene(root, name, description, spatial_engine)
+        result = build_spatial_scene(root, name, description, spatial_engine, args.get("objects"))
         return {"ok": True, "result": result}
     if tool == "delete_file":
         target = safe_workspace_path(root, str(args.get("name", "")))

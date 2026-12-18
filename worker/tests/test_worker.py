@@ -458,3 +458,38 @@ def test_swarm_falls_back_safely_when_local_model_review_fails(tmp_path):
     assert "deterministic coordination was used" in supervisor["result"]
     assert result["reasoning_available"] is False
     assert result["execution_mode"] == "offline_coordination"
+
+
+def test_custom_local_scene_spec_builds_bounded_editable_glb(tmp_path):
+    from jarvis_worker.agent import execute_tool
+    from jarvis_worker.spatial import SpatialEngine
+
+    engine = SpatialEngine(tmp_path)
+    result = execute_tool(tmp_path, "create_spatial_scene", {
+        "name": "CustomLab",
+        "description": "A compact futuristic research lab",
+        "objects": [
+            {"name": "Bench", "type": "cube", "position": [0, 0.8, 0], "size": [1.2, 0.1, 0.5], "color": [0.3, 0.4, 0.5]},
+            {"name": "Core", "type": "sphere", "position": [0, 1.4, 0], "size": [0.2, 0.2, 0.2], "color": [0.1, 0.8, 0.9, 1]},
+            {"name": "Vessel", "type": "cylinder", "position": [0.5, 1.1, 0], "size": [0.1, 0.3, 0.1], "color": [0.2, 0.7, 0.6, 1]},
+        ],
+    }, engine)
+    payload = result["result"]
+    assert payload["preset"] == "custom_local_model_layout"
+    assert payload["created_objects"] == 3
+    assert payload["export"]["meshes"] == 3
+    assert (tmp_path / payload["glb_path"]).read_bytes()[:4] == b"glTF"
+    assert len(engine.snapshot()["scene"]["objects"]) == 3
+
+
+def test_custom_local_scene_spec_rejects_invalid_or_oversized_objects(tmp_path):
+    import pytest
+    from jarvis_worker.agent import build_spatial_scene
+    from jarvis_worker.spatial import SpatialEngine
+
+    engine = SpatialEngine(tmp_path)
+    with pytest.raises(ValueError, match="Unsupported custom primitive"):
+        build_spatial_scene(tmp_path, "bad", "bad", engine, [{"name": "x", "type": "mesh"}])
+    with pytest.raises(ValueError, match="limited to 32"):
+        build_spatial_scene(tmp_path, "large", "large", engine, [{}] * 33)
+    assert engine.snapshot()["scene"]["objects"] == []
