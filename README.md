@@ -127,3 +127,8 @@ When a Spatial Forge GLB exists in the private workspace, Immersive AR loads it 
 
 
 Immersive AR also has an explicit hand-control mode: pinch movement translates the anchored GLB and two-hand span changes its scale. The toggle keeps the existing hand-selectable JARVIS panels as the default interaction, and SceneView touch gestures remain available for model rotation and editing.
+
+
+## Natural-language to local Spatial Forge scene
+
+Agent chat scene requests now create both the companion Blender project package and a live editable Spatial Forge scene using offline room/lab/workshop/bedroom primitive templates. The local GLB is written into the private workspace and becomes available to the Filament preview and Immersive AR pipeline. This is deterministic procedural blockout generation, not image-to-3D reconstruction or a photoreal neural generator.
