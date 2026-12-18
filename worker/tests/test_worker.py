@@ -611,6 +611,30 @@ def test_swarm_resource_policy_caps_parallelism_under_memory_pressure(tmp_path, 
     assert maximum_active == 1
 
 
+def test_swarm_resource_policy_reduces_parallelism_for_cpu_and_thermal_pressure(tmp_path, monkeypatch):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    monkeypatch.setattr("jarvis_worker.swarm.runtime.os.cpu_count", lambda: 8)
+    monkeypatch.setattr(runtime, "_read_cpu_load_1m", lambda: 8.0)
+    monkeypatch.setattr(runtime, "_read_thermal_celsius", lambda: 62.0)
+    cpu_limited = runtime._resource_snapshot()
+    assert cpu_limited["load_pressure"] is True
+    assert cpu_limited["max_agent_concurrency"] == 1
+    assert "high_cpu_load" in cpu_limited["pressure_reasons"]
+
+    monkeypatch.setattr(runtime, "_read_cpu_load_1m", lambda: 0.5)
+    monkeypatch.setattr(runtime, "_read_thermal_celsius", lambda: 79.0)
+    thermal_limited = runtime._resource_snapshot()
+    assert thermal_limited["thermal_pressure"] is True
+    assert thermal_limited["max_task_concurrency"] == 1
+    assert "high_device_temperature" in thermal_limited["pressure_reasons"]
+
+    monkeypatch.setattr(runtime, "_read_thermal_celsius", lambda: None)
+    cool = runtime._resource_snapshot()
+    assert cool["max_agent_concurrency"] == 2
+
+
 def test_swarm_resource_limits_api_reports_bounded_budget():
     response = client.get("/api/v1/swarm/resources")
     assert response.status_code == 200
