@@ -89,12 +89,25 @@ class SwarmRuntime:
             assigned.insert(0, "vision")
         if any(word in lower for word in ("rig", "skeleton", "animation", "deform")):
             assigned.insert(-2, "rigging")
+        assigned_set = set(assigned)
+        dependencies = {
+            "vision": [],
+            "design": ["vision"] if "vision" in assigned_set else [],
+            "geometry": ["design"],
+            "appearance": ["design"],
+            "rigging": ["geometry"],
+            "quality": [agent_id for agent_id in ("geometry", "appearance", "rigging")
+                        if agent_id in assigned_set],
+            "supervisor": ["quality"],
+        }
         subtasks = []
         for agent_id in assigned:
             agent = get_agent(agent_id)
             subtasks.append({"subtask_id": str(uuid.uuid4()), "agent_id": agent_id,
                              "agent_name": agent.name if agent else agent_id,
                              "objective": agent.objective if agent else "Complete assigned work",
+                             "depends_on": dependencies.get(agent_id, []),
+                             "context_fact_ids": [],
                              "status": "pending", "result": None})
         task = {"task_id": task_id, "goal": goal, "status": "queued",
                 "execution_mode": "offline_coordination", "reasoning_available": False,
@@ -119,67 +132,75 @@ class SwarmRuntime:
         task["status"] = "running"
         task["updated_at"] = int(time.time())
         self.store.save_task(task)
-        # Run independent specialist work concurrently. The supervisor is deliberately
-        # held until the other agents finish so its report sees their completed results.
+        # Execute the dependency graph in bounded waves. A downstream agent only
+        # starts after every declared prerequisite has completed successfully.
         subtasks = task.get("subtasks", [])
-        supervisor_tasks = []
-        parallel_tasks = []
-        for subtask in subtasks:
-            agent_id = subtask.get("agent_id", "")
-            if agent_id == "supervisor":
-                supervisor_tasks.append(subtask)
-                continue
-            if not get_agent(agent_id):
-                subtask["status"] = "blocked"
-                subtask["result"] = "Unknown agent"
-                continue
-            subtask["status"] = "running"
-            parallel_tasks.append(subtask)
-
-        task["updated_at"] = int(time.time())
-        self.store.save_task(task)
-
+        by_agent = {item.get("agent_id"): item for item in subtasks}
+        pending = list(subtasks)
         from concurrent.futures import ThreadPoolExecutor, as_completed
-        # Two specialist threads per task let two tasks progress together while
-        # respecting the shared four-agent budget. This avoids creating eight
-        # per-task threads only to leave half of them blocked on _agent_slots.
-        worker_count = min(2, max(1, len(parallel_tasks)))
-        with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="jarvis-agent") as pool:
-            futures = {
-                pool.submit(self._execute_agent_work, item["agent_id"], task["goal"], task): item
-                for item in parallel_tasks
-            }
-            for future in as_completed(futures):
-                subtask = futures[future]
-                agent_id = subtask["agent_id"]
-                try:
-                    result = future.result()
-                except Exception as exc:
-                    subtask["status"] = "blocked"
-                    subtask["result"] = f"Agent execution failed: {type(exc).__name__}"
-                    self.store.add_message(task_id, agent_id, "orchestrator", subtask["result"])
-                    continue
-                subtask["result"] = result
-                subtask["status"] = "completed"
-                self.store.save_memory(agent_id, {"task_id": task_id, "at": int(time.time()),
-                                                  "goal": task["goal"][:500], "result_summary": result[:700]})
-                self.store.add_message(task_id, agent_id, "orchestrator", result)
+        while pending:
+            ready = [
+                item for item in pending
+                if all(by_agent.get(dep, {}).get("status") == "completed"
+                       for dep in item.get("depends_on", []))
+            ]
+            if not ready:
+                for item in pending:
+                    item["status"] = "blocked"
+                    item["result"] = "Blocked because one or more prerequisite agents did not complete."
+                    self.store.add_message(task_id, item.get("agent_id", "unknown"),
+                                            "orchestrator", item["result"])
+                break
 
-        # Supervisor runs after specialist completion; this dependency is intentional.
-        for subtask in supervisor_tasks:
-            subtask["status"] = "running"
-            try:
-                result = self._execute_agent_work("supervisor", task["goal"], task)
-            except Exception as exc:
-                subtask["status"] = "blocked"
-                subtask["result"] = f"Agent execution failed: {type(exc).__name__}"
-                self.store.add_message(task_id, "supervisor", "orchestrator", subtask["result"])
-            else:
-                subtask["result"] = result
-                subtask["status"] = "completed"
-                self.store.save_memory("supervisor", {"task_id": task_id, "at": int(time.time()),
-                                                      "goal": task["goal"][:500], "result_summary": result[:700]})
-                self.store.add_message(task_id, "supervisor", "orchestrator", result)
+            world_snapshot = self.store.get_world_state()
+            context_facts = [
+                fact for fact in world_snapshot.get("facts", [])
+                if isinstance(fact, dict) and fact.get("task_id") in (None, task_id)
+            ][-40:]
+            for item in ready:
+                item["status"] = "running"
+                item["context_fact_ids"] = [fact.get("fact_id") for fact in context_facts]
+            task["updated_at"] = int(time.time())
+            self.store.save_task(task)
+
+            worker_count = min(2, len(ready))
+            with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="jarvis-agent") as pool:
+                futures = {}
+                for item in ready:
+                    agent_task = dict(task)
+                    agent_task["subtasks"] = [dict(row) for row in subtasks]
+                    agent_task["shared_world_context"] = list(context_facts)
+                    futures[pool.submit(
+                        self._execute_agent_work, item["agent_id"], task["goal"], agent_task
+                    )] = item
+
+                for future in as_completed(futures):
+                    subtask = futures[future]
+                    agent_id = subtask["agent_id"]
+                    try:
+                        result = future.result()
+                    except Exception as exc:
+                        subtask["status"] = "blocked"
+                        subtask["result"] = f"Agent execution failed: {type(exc).__name__}"
+                        self.store.add_message(task_id, agent_id, "orchestrator", subtask["result"])
+                        self.record_world_fact(
+                            agent_id, "issue", subtask["result"], task_id=task_id
+                        )
+                        continue
+
+                    subtask["result"] = result
+                    subtask["status"] = "completed"
+                    self.store.save_memory(agent_id, {
+                        "task_id": task_id, "at": int(time.time()),
+                        "goal": task["goal"][:500], "result_summary": result[:700]
+                    })
+                    self.store.add_message(task_id, agent_id, "orchestrator", result)
+                    self.record_world_fact(
+                        agent_id, "progress",
+                        f"{agent_id} completed its assigned coordination step: {result[:850]}",
+                        task_id=task_id
+                    )
+            pending = [item for item in pending if item not in ready]
 
         task["updated_at"] = int(time.time())
         self.store.save_task(task)
