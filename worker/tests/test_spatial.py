@@ -87,3 +87,35 @@ def test_concurrent_swarm_run_executes_task_once(tmp_path):
     assert all(result["status"] == "review" for result in results)
     assert len(runtime.messages(task["task_id"])) == len(task["subtasks"]) + 1
     assert len(runtime.memory("design")["entries"]) == 1
+
+
+def test_scene_object_limit_prevents_unbounded_growth(tmp_path):
+    from jarvis_worker.spatial.engine import MAX_SCENE_OBJECTS
+
+    engine = SpatialEngine(tmp_path)
+    engine.scene["objects"] = [{} for _ in range(MAX_SCENE_OBJECTS)]
+    with pytest.raises(ValueError, match="Scene object limit reached"):
+        engine.operation({
+            "operation": "create_primitive",
+            "type": "cube",
+            "name": "Overflow",
+            "parameters": {"size": [1, 1, 1]},
+        })
+    assert len(engine.scene["objects"]) == MAX_SCENE_OBJECTS
+
+
+def test_loaded_scene_is_trimmed_to_object_limit(tmp_path):
+    import json
+    from jarvis_worker.spatial.engine import MAX_SCENE_OBJECTS
+
+    spatial_dir = tmp_path / "spatial"
+    spatial_dir.mkdir()
+    (spatial_dir / "scene.json").write_text(json.dumps({
+        "scene_id": "main",
+        "version": 1,
+        "objects": [{"name": f"Part-{i}"} for i in range(MAX_SCENE_OBJECTS + 20)],
+    }))
+    engine = SpatialEngine(tmp_path)
+    scene = engine.snapshot()["scene"]["objects"]
+    assert len(scene) == MAX_SCENE_OBJECTS
+    assert scene[-1]["name"] == f"Part-{MAX_SCENE_OBJECTS + 19}"
