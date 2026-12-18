@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import io.github.sceneview.math.Position
 import io.github.sceneview.math.Rotation
 import io.github.sceneview.rememberViewNodeManager
+import io.github.sceneview.rememberModelInstance
 import io.github.sceneview.ar.ARSceneView
 import io.github.sceneview.ar.node.AnchorNode
 import io.github.sceneview.node.ViewNode
@@ -67,8 +68,9 @@ private val HandModelUrl = "https://storage.googleapis.com/mediapipe-models/hand
  * Hand landmarks are inferred locally by MediaPipe after a one-time model download.
  */
 @Composable
-fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}, holographicMode: Boolean = false) {
+fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}, holographicMode: Boolean = false, modelPath: String? = null) {
     val context = LocalContext.current
+    val localModelPath = remember(modelPath) { modelPath?.takeIf { File(it).isFile } }
     val windowManager = rememberViewNodeManager()
     var roomAnchor by remember { mutableStateOf<Anchor?>(null) }
     var arStatus by remember { mutableStateOf("Starting ARCore • scan a flat surface") }
@@ -279,6 +281,17 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
         ) {
             roomAnchor?.let { anchor ->
                 AnchorNode(anchor = anchor) {
+                    localModelPath?.let { path ->
+                        rememberModelInstance(modelLoader, "file://$path")?.let { instance ->
+                            ModelNode(
+                                modelInstance = instance,
+                                scaleToUnits = 0.7f,
+                                position = Position(0f, 0.38f, -0.18f),
+                                isEditable = true,
+                                autoAnimate = true
+                            )
+                        }
+                    }
                     ViewNode(
                         windowManager = windowManager,
                         unlit = true,
@@ -344,6 +357,12 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
             Text(arStatus, color = Color.White, fontSize = 11.sp)
             Text(trackingStatus, color = ArMuted, fontSize = 10.sp)
             Text(handStatus, color = if (modelReady) ArAccent else ArMuted, fontSize = 10.sp)
+            Text(
+                if (localModelPath != null) "Room-anchored GLB loaded • touch to move / rotate / scale"
+                else "Export a Spatial Forge GLB to place a model in this room",
+                color = ArAccent,
+                fontSize = 9.sp
+            )
         }
 
         handPoint?.let { point ->

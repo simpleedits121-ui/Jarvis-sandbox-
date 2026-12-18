@@ -242,6 +242,7 @@ fun SandboxApp(workspace: File) {
                     "Swarm" -> SwarmDashboard(workerUrl = workerUrl, workerToken = workerToken)
                     "Spatial" -> SpatialForgeScreen(workerUrl = workerUrl, workerToken = workerToken, onExportGlb = { callback -> downloadSpatialGlb(workerUrl, workerToken, workspace, callback) })
                     "Spatial OS" -> SpatialOSScreen(
+                        modelPath = File(workspace, "jarvis_spatial_scene.glb").absolutePath,
                         onExit = { page = "Home" },
                         onOpenModule = { destination -> page = destination },
                         renderModule = { module ->
