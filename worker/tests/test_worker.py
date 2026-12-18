@@ -408,3 +408,43 @@ def test_local_model_discovery_api_reports_unavailable_without_cloud_fallback(mo
     assert response.json()["available"] is False
     assert response.json()["models"] == []
     assert response.json()["error"] == "ConnectError"
+
+
+def test_swarm_uses_local_model_supervisor_after_specialists(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    calls = []
+
+    async def local_review(goal, reports):
+        calls.append((goal, reports))
+        assert reports
+        assert all(row["status"] == "completed" for row in reports)
+        return "Review complete: specialist plans are consistent; next validate the exported mesh."
+
+    runtime = SwarmRuntime(tmp_path, model_review=local_review)
+    task = runtime.create_task("Create a character scene and review the geometry plan")
+    result = runtime.run_task(task["task_id"])
+    supervisor = next(row for row in result["subtasks"] if row["agent_id"] == "supervisor")
+    assert len(calls) == 1
+    assert supervisor["status"] == "completed"
+    assert supervisor["result"].startswith("Local model review:")
+    assert result["reasoning_available"] is True
+    assert result["execution_mode"] == "local_model_supervised"
+    assert result["review"]["status"] == "local_model_review_completed"
+    assert "Visual quality remains unverified" in result["review"]["note"]
+
+
+def test_swarm_falls_back_safely_when_local_model_review_fails(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    async def unavailable_review(goal, reports):
+        raise RuntimeError("local model offline")
+
+    runtime = SwarmRuntime(tmp_path, model_review=unavailable_review)
+    task = runtime.create_task("Review a local 3D scene")
+    result = runtime.run_task(task["task_id"])
+    supervisor = next(row for row in result["subtasks"] if row["agent_id"] == "supervisor")
+    assert "Coordination check:" in supervisor["result"]
+    assert "deterministic coordination was used" in supervisor["result"]
+    assert result["reasoning_available"] is False
+    assert result["execution_mode"] == "offline_coordination"

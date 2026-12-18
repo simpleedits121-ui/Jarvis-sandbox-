@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from .registry import AGENTS, get_agent, public_agents
 from .store import SwarmStore
@@ -13,13 +14,17 @@ from .store import SwarmStore
 class SwarmRuntime:
     """Offline coordination runtime; it does not claim neural reasoning or Blender control."""
 
-    def __init__(self, workspace: Path):
+    def __init__(self, workspace: Path,
+                 model_review: Callable[[str, list[dict[str, str]]], Awaitable[str]] | None = None):
         self.store = SwarmStore(workspace)
+        self.model_review = model_review
         self._task_locks_guard = threading.Lock()
         self._task_locks: dict[str, threading.Lock] = {}
         # Shared budget across simultaneous tasks keeps future model-backed agents
         # from multiplying CPU/memory pressure on the phone.
         self._agent_slots = threading.BoundedSemaphore(4)
+        # Only one local model inference at a time to avoid multiplying GGUF RAM use.
+        self._model_slots = threading.BoundedSemaphore(1)
 
     def _task_lock(self, task_id: str) -> threading.Lock:
         # A task can be submitted by multiple UI refreshes or callers at once.
@@ -33,6 +38,24 @@ class SwarmRuntime:
 
     def _execute_agent_work(self, agent_id: str, goal: str, task: dict[str, Any]) -> str:
         with self._agent_slots:
+            if agent_id == "supervisor" and self.model_review is not None:
+                reports = [
+                    {"agent_id": str(item.get("agent_id", "")),
+                     "objective": str(item.get("objective", ""))[:300],
+                     "status": str(item.get("status", "")),
+                     "result": str(item.get("result") or "")[:1000]}
+                    for item in task.get("subtasks", [])
+                    if isinstance(item, dict) and item.get("agent_id") != "supervisor"
+                ]
+                try:
+                    with self._model_slots:
+                        review = asyncio.run(self.model_review(goal, reports))
+                    if isinstance(review, str) and review.strip():
+                        return ("Local model review:\\n" + review.strip()[:4000]
+                                + "\\n\\nVisual quality is not verified: no rendered scene or Blender telemetry was supplied.")
+                except Exception as exc:
+                    fallback = self._offline_work(agent_id, goal, task)
+                    return fallback + f" Local model review unavailable ({type(exc).__name__}); deterministic coordination was used."
             return self._offline_work(agent_id, goal, task)
 
     def agents(self) -> list[dict[str, object]]:
@@ -142,10 +165,20 @@ class SwarmRuntime:
         self.store.save_task(task)
         completed = all(item.get("status") == "completed" for item in task.get("subtasks", []))
         task["status"] = "review" if completed else "blocked"
+        local_reviewed = any(
+            item.get("agent_id") == "supervisor"
+            and item.get("status") == "completed"
+            and str(item.get("result", "")).startswith("Local model review:")
+            for item in task.get("subtasks", [])
+        )
+        task["reasoning_available"] = local_reviewed
+        task["execution_mode"] = "local_model_supervised" if local_reviewed else "offline_coordination"
         task["review"] = {
             "agent_id": "supervisor",
-            "status": "needs_local_model_review",
-            "note": "Offline coordination completed. A local reasoning model and Blender scene telemetry are required for substantive visual inspection and corrective geometry work.",
+            "status": "local_model_review_completed" if local_reviewed else "needs_local_model_review",
+            "note": ("A configured local model reviewed specialist reports. Visual quality remains unverified without rendered scene or Blender telemetry."
+                     if local_reviewed else
+                     "Offline coordination completed. Configure a local reasoning model for substantive report review; visual inspection still requires rendered scene or Blender telemetry."),
         }
         task["updated_at"] = int(time.time())
         self.store.save_task(task)

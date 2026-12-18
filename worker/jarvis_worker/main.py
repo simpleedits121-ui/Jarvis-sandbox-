@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -300,7 +301,7 @@ def get_3d_output(job_id: str, filename: str, authorization: str | None = Header
 from .agent import (
     AgentChatRequest, AgentConfigRequest, ApprovalRequest, handle_chat,
     load_config, public_config, save_config, pending_dir, list_approvals,
-    run_approved_action, probe_local_models,
+    run_approved_action, probe_local_models, call_model,
 )
 
 @app.get("/api/v1/agent/config")
@@ -413,7 +414,27 @@ class SwarmTaskRequest(BaseModel):
 class SwarmBatchRunRequest(BaseModel):
     task_ids: list[str] = Field(min_length=1, max_length=5)
 
-SWARM = SwarmRuntime(APP_ROOT)
+async def _swarm_local_model_review(goal: str, reports: list[dict[str, str]]) -> str:
+    config = load_config(APP_ROOT)
+    base_url = config.get("local_base_url", "").strip()
+    model_id = config.get("local_model", "").strip()
+    if not base_url or not model_id:
+        return ""
+    messages = [
+        {"role": "system", "content": (
+            "You are JARVIS's local NanoSwarm supervisor. Review the completed specialist reports. "
+            "Identify contradictions, missing deliverables, risks and the next concrete steps. "
+            "Do not claim that geometry was generated, images were understood, or visual quality was verified. "
+            "This is a report-only review; do not request tools or external services. Be concise."
+        )},
+        {"role": "user", "content": json.dumps(
+            {"goal": goal[:3000], "specialist_reports": reports}, ensure_ascii=False
+        )},
+    ]
+    return await asyncio.wait_for(call_model(base_url, model_id, "", messages), timeout=45.0)
+
+
+SWARM = SwarmRuntime(APP_ROOT, model_review=_swarm_local_model_review)
 
 @app.get("/api/v1/swarm/agents")
 def swarm_agents(authorization: str | None = Header(default=None)):
