@@ -50,6 +50,7 @@ private val FORGE_CUBE_FACES = listOf(
 
 @Composable
 fun SpatialForgeScreen(workerUrl: String, workerToken: String) {
+    DisposableEffect(Unit) { onDispose { cancelWorkerRequests() } }
     var goal by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Construct a Rem-inspired humanoid blockout") }
     var status by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Nano-Builder ready. Connect to the local Termux worker.") }
     var objects by remember { mutableStateOf(listOf<ForgePart>()) }

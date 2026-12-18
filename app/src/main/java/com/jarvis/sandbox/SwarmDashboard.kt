@@ -26,6 +26,7 @@ private data class SwarmTaskUi(val id: String, val goal: String, val status: Str
 
 @Composable
 fun SwarmDashboard(workerUrl: String, workerToken: String) {
+    DisposableEffect(Unit) { onDispose { cancelWorkerRequests() } }
     var agents by remember { mutableStateOf<List<SwarmAgentUi>>(emptyList()) }
     var tasks by remember { mutableStateOf<List<SwarmTaskUi>>(emptyList()) }
     var goal by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }

@@ -31,6 +31,7 @@ private data class AgentApproval(val id: String, val action: String, val reason:
 
 @Composable
 fun AgentScreen(workerUrl: String, workerToken: String) {
+    DisposableEffect(Unit) { onDispose { cancelWorkerRequests() } }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var localBase by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("http://127.0.0.1:8080/v1") }
     var localModel by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
@@ -300,6 +301,15 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
     }
 }
 
+private val activeWorkerConnections = java.util.concurrent.ConcurrentHashMap.newKeySet<HttpURLConnection>()
+
+/** Interrupt network work when its owning screen is removed or suspended. */
+internal fun cancelWorkerRequests() {
+    activeWorkerConnections.toList().forEach { connection ->
+        runCatching { connection.disconnect() }
+    }
+}
+
 internal fun agentHttp(
     baseUrl: String,
     path: String,
@@ -310,8 +320,8 @@ internal fun agentHttp(
     val base = baseUrl.trim().trimEnd('/')
     val connection = (URL(base + path).openConnection() as HttpURLConnection).apply {
         requestMethod = method
-        connectTimeout = 8000
-        readTimeout = 90000
+        connectTimeout = 5000
+        readTimeout = 20000
         setRequestProperty("Accept", "application/json")
         if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
         if (body != null) {
@@ -319,11 +329,16 @@ internal fun agentHttp(
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
         }
     }
-    if (body != null) connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-    val code = connection.responseCode
-    val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-    val text = stream?.bufferedReader()?.use { it.readText() } ?: "{}"
-    connection.disconnect()
-    if (code !in 200..299) throw IllegalStateException("HTTP $code: $text")
-    return JSONObject(text)
+    activeWorkerConnections.add(connection)
+    try {
+        if (body != null) connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        val code = connection.responseCode
+        val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+        val text = stream?.bufferedReader()?.use { it.readText() } ?: "{}"
+        if (code !in 200..299) throw IllegalStateException("HTTP $code: $text")
+        return JSONObject(text)
+    } finally {
+        activeWorkerConnections.remove(connection)
+        connection.disconnect()
+    }
 }
