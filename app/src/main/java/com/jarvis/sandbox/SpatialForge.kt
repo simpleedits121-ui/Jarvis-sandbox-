@@ -179,6 +179,7 @@ private fun ForgeViewport(
     val projectedX = remember { FloatArray(FORGE_CUBE_VERTICES.size) }
     val projectedY = remember { FloatArray(FORGE_CUBE_VERTICES.size) }
     val projectedDepth = remember { FloatArray(FORGE_CUBE_VERTICES.size) }
+    val gridPoints = remember { FloatArray(8) }
     Canvas(modifier.pointerInput(Unit) {
         detectTransformGestures { _, pan, gestureZoom, _ -> onGesture(pan.x, pan.y, gestureZoom) }
     }) {
@@ -186,28 +187,30 @@ private fun ForgeViewport(
         val cx = size.width / 2f
         val cy = size.height * 0.53f
         val unit = (size.height / 3.8f) * zoom
-        // Rotation terms are constant for the whole frame; calculate them once
-        // rather than repeating trigonometry for every vertex and grid endpoint.
+        // Rotation terms are constant for the whole frame; calculate them once.
         val cosYaw = cos(yaw)
         val sinYaw = sin(yaw)
         val cosPitch = cos(pitch)
         val sinPitch = sin(pitch)
-        fun project(x0: Float, y0: Float, z0: Float): Pair<Offset, Float> {
+        fun projectGridPoint(x0: Float, z0: Float, offset: Int) {
             val x = x0 * cosYaw - z0 * sinYaw
             val z = x0 * sinYaw + z0 * cosYaw
-            val y = y0 * cosPitch - z * sinPitch
-            val depth = y0 * sinPitch + z * cosPitch
+            val y = -z * sinPitch
+            val depth = z * cosPitch
             val perspective = (4.8f / (4.8f + depth * 0.12f)).coerceIn(0.72f, 1.3f)
-            return Offset(cx + x * unit * perspective, cy - y * unit * perspective) to depth
+            gridPoints[offset] = cx + x * unit * perspective
+            gridPoints[offset + 1] = cy - y * unit * perspective
         }
-        // Subtle floor grid gives the blockout a stable spatial reference.
+        // Reuse scalar scratch storage; avoid allocating a Pair and four Offset
+        // values for every grid segment on every viewport redraw.
         for (i in -5..5) {
-            val a = project(i * 0.25f, 0f, -1.25f).first
-            val b = project(i * 0.25f, 0f, 1.25f).first
-            val c = project(-1.25f, 0f, i * 0.25f).first
-            val d = project(1.25f, 0f, i * 0.25f).first
-            drawLine(Color(0x223D6B88), a, b, 1f)
-            drawLine(Color(0x223D6B88), c, d, 1f)
+            val step = i * 0.25f
+            projectGridPoint(step, -1.25f, 0)
+            projectGridPoint(step, 1.25f, 2)
+            projectGridPoint(-1.25f, step, 4)
+            projectGridPoint(1.25f, step, 6)
+            drawLine(Color(0x223D6B88), Offset(gridPoints[0], gridPoints[1]), Offset(gridPoints[2], gridPoints[3]), 1f)
+            drawLine(Color(0x223D6B88), Offset(gridPoints[4], gridPoints[5]), Offset(gridPoints[6], gridPoints[7]), 1f)
         }
         var faceCount = 0
         objects.forEach { part ->
