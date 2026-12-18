@@ -1,6 +1,7 @@
 package com.jarvis.sandbox
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
@@ -25,6 +26,8 @@ import androidx.compose.ui.unit.sp
 import org.json.JSONObject
 import org.json.JSONArray
 import java.net.URL
+import io.github.sceneview.SceneView
+import io.github.sceneview.rememberModelInstance
 import android.os.Handler
 import android.os.Looper
 import kotlin.concurrent.thread
@@ -63,13 +66,14 @@ private val FORGE_CUBE_FACES = listOf(
 )
 
 @Composable
-fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((String) -> Unit) -> Unit) {
+fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((String, String?) -> Unit) -> Unit) {
     val requestScope = remember { WorkerRequestScope() }
     DisposableEffect(requestScope) { onDispose { requestScope.cancel() } }
     var goal by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Construct a Rem-inspired humanoid blockout") }
     var status by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Nano-Builder ready. Connect to the local Termux worker.") }
     var objects by remember { mutableStateOf(listOf<ForgePart>()) }
     var selectedObjectId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var exportedGlbPath by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var events by remember { mutableStateOf(listOf<String>()) }
     var busy by remember { mutableStateOf(false) }
     var yaw by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(-0.55f) }
@@ -125,6 +129,7 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
             }
             requestScope.postMain {
                 result.onSuccess { json ->
+                    exportedGlbPath = null
                     status = successMessage
                     if (selectCreated) {
                         selectedObjectId = json.optJSONObject("object")?.optString("id")?.takeIf { it.isNotBlank() }
@@ -173,6 +178,7 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
             }
             requestScope.postMain {
                 r.onSuccess { j ->
+                    exportedGlbPath = null
                     val result = j.optJSONObject("result")
                     status = "Build complete • ${result?.optInt("created", 0)} components created."
                     yaw = -0.55f; pitch = 0.12f; zoom = 1f
@@ -193,12 +199,27 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF102438)), shape = RoundedCornerShape(18.dp)) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Text("LIVE 3D SCENE", color = Color(0xFF55D6FF), fontWeight = FontWeight.Bold)
-                ForgeViewport(objects = remember(objects) { objects.takeLast(128) }, yaw = yaw, pitch = pitch, zoom = zoom,
-                    onGesture = { dx, dy, scale ->
-                        yaw += dx * 0.008f
-                        pitch = (pitch + dy * 0.006f).coerceIn(-1.15f, 1.15f)
-                        zoom = (zoom * scale).coerceIn(0.45f, 2.8f)
-                    }, modifier = Modifier.fillMaxWidth().height(270.dp))
+                val modelPath = exportedGlbPath
+                if (modelPath != null) {
+                    Box(Modifier.fillMaxWidth().height(270.dp)) {
+                        key(modelPath) {
+                            SceneView(modifier = Modifier.fillMaxSize()) {
+                                rememberModelInstance(modelLoader, "file://$modelPath")?.let { instance ->
+                                    ModelNode(modelInstance = instance, scaleToUnits = 1.0f)
+                                }
+                            }
+                        }
+                        Text("REAL GLB • FILAMENT", color = Color(0xFF55D6FF),
+                            modifier = Modifier.align(Alignment.TopStart).padding(8.dp), fontSize = 10.sp)
+                    }
+                } else {
+                    ForgeViewport(objects = remember(objects) { objects.takeLast(128) }, yaw = yaw, pitch = pitch, zoom = zoom,
+                        onGesture = { dx, dy, scale ->
+                            yaw += dx * 0.008f
+                            pitch = (pitch + dy * 0.006f).coerceIn(-1.15f, 1.15f)
+                            zoom = (zoom * scale).coerceIn(0.45f, 2.8f)
+                        }, modifier = Modifier.fillMaxWidth().height(270.dp))
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Drag to orbit • Pinch to zoom", color = Color(0xFFB7C6D8), fontSize = 11.sp)
                     Text(
@@ -215,7 +236,7 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
                 Button(onClick = { build() }, enabled = !busy && goal.length >= 3, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.RocketLaunch, null); Spacer(Modifier.width(7.dp)); Text("Start Nano-Construction")
                 }
-                OutlinedButton(onClick = { onExportGlb { status = it } }, enabled = !busy && objects.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { onExportGlb { message, path -> status = message; exportedGlbPath = path } }, enabled = !busy && objects.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.FileDownload, null); Spacer(Modifier.width(7.dp)); Text("Export editable GLB")
                 }
                 Text(status, color = Color.White, fontSize = 12.sp)
@@ -372,7 +393,7 @@ private fun ForgeViewport(
 }
 
 
-fun downloadSpatialGlb(urlText: String, token: String, destination: java.io.File, callback: (String) -> Unit) {
+fun downloadSpatialGlb(urlText: String, token: String, destination: java.io.File, callback: (String, String?) -> Unit) {
     thread {
         val result = runCatching {
             val base = urlText.trim().trimEnd('/')
@@ -389,11 +410,11 @@ fun downloadSpatialGlb(urlText: String, token: String, destination: java.io.File
                 val target = java.io.File(destination, "jarvis_spatial_scene.glb").canonicalFile
                 require(target.parentFile == destination.canonicalFile)
                 connection.inputStream.use { input -> target.outputStream().use(input::copyTo) }
-                "Exported ${target.name} • ${target.length()} bytes"
+                "Exported ${target.name} • ${target.length()} bytes" to target.absolutePath
             } finally {
                 connection.disconnect()
             }
-        }.getOrElse { "GLB export failed: ${it.message}" }
-        Handler(Looper.getMainLooper()).post { callback(result) }
+        }.getOrElse { "GLB export failed: ${it.message}" to null }
+        Handler(Looper.getMainLooper()).post { callback(result.first, result.second) }
     }
 }
