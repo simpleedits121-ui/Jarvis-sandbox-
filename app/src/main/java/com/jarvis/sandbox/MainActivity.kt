@@ -211,7 +211,7 @@ fun SandboxApp(workspace: File) {
         ) { padding ->
             Box(if (page == "Spatial OS") Modifier.fillMaxSize() else Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
                 when(page) {
-                    "Home" -> HomeScreen(workspace, onNavigate = { page = it })
+                    "Home" -> HomeScreen(workspace, refresh, onNavigate = { page = it })
                     "Files" -> FilesScreen(workspace, refresh, onImport = {
                         importLauncher.launch(arrayOf("*/*"))
                     }, onSelect = { selectedFile = it; page = "File detail" })
@@ -349,9 +349,9 @@ fun SandboxApp(workspace: File) {
 }
 
 @Composable
-fun HomeScreen(workspace: File, onNavigate: (String) -> Unit) {
+fun HomeScreen(workspace: File, refresh: Int, onNavigate: (String) -> Unit) {
     var fileCount by remember(workspace) { mutableIntStateOf(0) }
-    LaunchedEffect(workspace) {
+    LaunchedEffect(workspace, refresh) {
         fileCount = withContext(Dispatchers.IO) {
             runCatching { workspace.walkTopDown().count { it.isFile } }.getOrDefault(0)
         }

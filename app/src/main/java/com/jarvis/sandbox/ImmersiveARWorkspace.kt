@@ -106,9 +106,10 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
             // close() after any in-flight detect() call instead of racing native
             // MediaPipe state from the UI thread.
             detectorDisposed.set(true)
+            val detectorToClose = landmarkerState.value
             runCatching {
                 worker.execute {
-                    runCatching { landmarkerState.value?.close() }
+                    runCatching { detectorToClose?.close() }
                 }
             }
             worker.shutdown()
@@ -153,7 +154,7 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
 
                 val detector = landmarkerState.value
                 val now = SystemClock.elapsedRealtime()
-                if (detector != null && now - lastInference.get() >= 160L &&
+                if (!detectorDisposed.get() && detector != null && now - lastInference.get() >= 160L &&
                     frameBusy.compareAndSet(false, true)
                 ) {
                     val cameraImage = runCatching { frame.acquireCameraImage() }.getOrNull()
