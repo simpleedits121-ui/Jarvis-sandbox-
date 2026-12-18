@@ -83,6 +83,12 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
         )
     ) { mutableStateListOf<AgentApproval>() }
 
+    // Bound restored chat state to keep long sessions lightweight.
+    fun appendMessage(line: AgentChatLine) {
+        messages.add(line.copy(content = line.content.take(6000)))
+        while (messages.size > 60) messages.removeAt(0)
+    }
+
     fun refreshApprovals() {
         if (!requestScope.isActive) return
         val base = workerUrl
@@ -144,7 +150,7 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
     fun sendMessage() {
         val prompt = input.trim()
         if (prompt.isEmpty() || busy) return
-        messages.add(AgentChatLine("user", prompt))
+        appendMessage(AgentChatLine("user", prompt))
         input = ""
         busy = true
         val base = workerUrl
@@ -181,10 +187,10 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
                             for (i in 0 until fallbackErrors.length()) append("• ").append(fallbackErrors.optString(i)).append('\n')
                         }
                     }.ifBlank { "Task routed through $provider." }
-                    messages.add(AgentChatLine("assistant", reply + if (actionLines.isNotEmpty()) "\n\nWorker results:\n" + actionLines.joinToString("\n") else ""))
+                    appendMessage(AgentChatLine("assistant", reply + if (actionLines.isNotEmpty()) "\n\nWorker results:\n" + actionLines.joinToString("\n") else ""))
                     refreshApprovals()
                 }.onFailure {
-                    messages.add(AgentChatLine("assistant", "I couldn't reach the local worker: ${it.message}. Start worker/run_termux.sh in Termux and retry."))
+                    appendMessage(AgentChatLine("assistant", "I couldn't reach the local worker: ${it.message}. Start worker/run_termux.sh in Termux and retry."))
                 }
                 busy = false
             }
@@ -200,7 +206,7 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
             val result = runCatching { agentHttp(base, "/api/v1/agent/approvals/$id", token, "POST", body, requestScope) }
             requestScope.post(mainHandler) {
                 result.onSuccess { json ->
-                    messages.add(AgentChatLine("assistant", json.optString("result", if (approved) "Approved." else "Rejected.")))
+                    appendMessage(AgentChatLine("assistant", json.optString("result", if (approved) "Approved." else "Rejected.")))
                     approvals.removeAll { it.id == id }
                 }.onFailure { configStatus = "Approval action failed: ${it.message}" }
                 busy = false
