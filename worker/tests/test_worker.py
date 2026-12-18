@@ -255,6 +255,9 @@ def test_swarm_specialists_execute_concurrently_and_supervisor_reviews_last(tmp_
     result = runtime.run_task(task["task_id"])
     assert result["status"] == "review"
     assert maximum_active > 1
+    # A single task uses at most two specialist threads, leaving capacity for
+    # a second task to progress under the shared four-agent budget.
+    assert maximum_active <= 2
     assert all(item["status"] == "completed" for item in result["subtasks"])
     supervisor = next(item for item in result["subtasks"] if item["agent_id"] == "supervisor")
     assert "completed agent reports from" in supervisor["result"]
