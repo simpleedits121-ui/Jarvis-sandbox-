@@ -260,10 +260,16 @@ fun TouchSpatialWorkspace(
                         // overflow on narrow phones and short landscape workspaces.
                         val width = (maxWidthDp * 0.92f).coerceAtMost(520.dp).coerceAtLeast(1.dp)
                         val panelHeight = (maxHeightDp * 0.82f).coerceAtMost(620.dp).coerceAtLeast(1.dp)
-                        val maxPanelX = (maxWidthDp - width).coerceAtLeast(0.dp).value
-                        val maxPanelY = (maxHeightDp - panelHeight).coerceAtLeast(0.dp).value
-                        val panelX = panel.x.coerceIn(0f, maxPanelX)
-                        val panelY = panel.y.coerceIn(0f, maxPanelY)
+                        // graphicsLayer scales around the card centre. Reserve half
+                        // of any scale overflow on each edge so transformed windows stay visible.
+                        val scaleOverflowX = width * ((panel.scale - 1f).coerceAtLeast(0f) / 2f)
+                        val scaleOverflowY = panelHeight * ((panel.scale - 1f).coerceAtLeast(0f) / 2f)
+                        val minPanelX = scaleOverflowX.value
+                        val minPanelY = scaleOverflowY.value
+                        val maxPanelX = (maxWidthDp - width - scaleOverflowX).coerceAtLeast(0.dp).value
+                        val maxPanelY = (maxHeightDp - panelHeight - scaleOverflowY).coerceAtLeast(0.dp).value
+                        val panelX = panel.x.coerceIn(minPanelX, maxPanelX)
+                        val panelY = panel.y.coerceIn(minPanelY, maxPanelY)
                         Card(
                             modifier = Modifier
                                  .offset(x = panelX.dp, y = panelY.dp)
@@ -295,8 +301,14 @@ fun TouchSpatialWorkspace(
                                         focused = panel.id
                                         updatePanel(panel.id) { current ->
                                             current.copy(
-                                                x = (current.x + with(density) { pan.x.toDp().value }).coerceIn(0f, (maxWidthDp - width).coerceAtLeast(0.dp).value),
-                                                y = (current.y + with(density) { pan.y.toDp().value }).coerceIn(0f, (maxHeightDp - panelHeight).coerceAtLeast(0.dp).value),
+                                                x = (current.x + with(density) { pan.x.toDp().value }).coerceIn(
+                                                    width.value * ((current.scale - 1f).coerceAtLeast(0f) / 2f),
+                                                    (maxWidthDp - width - width * ((current.scale - 1f).coerceAtLeast(0f) / 2f)).coerceAtLeast(0.dp).value
+                                                ),
+                                                y = (current.y + with(density) { pan.y.toDp().value }).coerceIn(
+                                                    panelHeight.value * ((current.scale - 1f).coerceAtLeast(0f) / 2f),
+                                                    (maxHeightDp - panelHeight - panelHeight * ((current.scale - 1f).coerceAtLeast(0f) / 2f)).coerceAtLeast(0.dp).value
+                                                ),
                                                 scale = (current.scale * zoomChange).coerceIn(0.82f, 1.18f),
                                                 rotation = (current.rotation + rotationChange).coerceIn(-18f, 18f)
                                             )
