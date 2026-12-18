@@ -144,7 +144,10 @@ fun TouchSpatialWorkspace(
             windowNotice = "Six-window limit reached. Close a window first."
             return
         }
-        val id = nextId++
+        // A restored window list is authoritative: never reuse an ID if the
+        // separately saved counter is stale or the state came from an older build.
+        val id = maxOf(nextId, (panels.maxOfOrNull { it.id } ?: 0) + 1)
+        nextId = id + 1
         panels = panels + FloatingPanel(
             id = id,
             title = module.uppercase(),
@@ -281,7 +284,10 @@ fun TouchSpatialWorkspace(
                                 .pointerInput(panel.id) {
                                     detectTapGestures(onTap = {
                                         focused = panel.id
-                                        panels = panels.filterNot { it.id == panel.id } + panel
+                                        // Promote the latest model, not the potentially stale
+                                        // composition snapshot, so focus never rolls back a drag.
+                                        val latest = panels.firstOrNull { it.id == panel.id } ?: panel
+                                        panels = panels.filterNot { it.id == panel.id } + latest
                                     })
                                 }
                                 .pointerInput(panel.id, density) {
