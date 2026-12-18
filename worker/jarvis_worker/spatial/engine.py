@@ -1,5 +1,16 @@
 from __future__ import annotations
-import json, math, time, uuid
+import json, math, time, uuid, copy
+from functools import wraps
+from threading import RLock
+
+
+def _serialized(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapped
+
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +19,7 @@ ALLOWED={"cube","sphere","cylinder","capsule","plane"}
 class SpatialEngine:
     """Local editable scene graph and bounded construction-worker runtime."""
     def __init__(self, workspace: Path):
+        self._lock = RLock()
         self.root=(workspace/"spatial").resolve()
         self.root.mkdir(parents=True,exist_ok=True)
         self.scene_path=self.root/"scene.json"
@@ -19,16 +31,19 @@ class SpatialEngine:
             v=json.loads(p.read_text())
             return v if isinstance(v,dict) else default
         except (OSError,ValueError): return default
+    @_serialized
     def _save(self):
         for p,v in ((self.scene_path,self.scene),(self.log_path,self.log)):
             tmp=p.with_suffix(".tmp"); tmp.write_text(json.dumps(v,indent=2)); tmp.replace(p)
+    @_serialized
     def snapshot(self):
-        return {"scene":self.scene,"recent_events":self.log["events"][-80:],
+        return {"scene":copy.deepcopy(self.scene),"recent_events":copy.deepcopy(self.log["events"][-80:]),
                 "engine":"local_spatial_v1","neural_inference":False}
     def _event(self,worker,action,detail,obj=None):
         self.log["events"].append({"id":str(uuid.uuid4()),"time":time.time(),"worker":worker,
             "action":action,"detail":detail,"object_id":obj,"state":"completed"})
         self.log["events"]=self.log["events"][-500:]
+    @_serialized
     def operation(self,op:dict[str,Any]):
         kind=op.get("operation")
         if kind=="create_primitive":
@@ -63,6 +78,7 @@ class SpatialEngine:
             else: self.scene["objects"].remove(obj)
             self._event(op.get("worker","builder"),kind,f"{kind} {obj['name']}",oid); self._save(); return obj
         raise ValueError("Unknown operation")
+    @_serialized
     def build_demo(self,goal:str):
         """Build a visible, editable blockout using human-like staged workers."""
         stages=[

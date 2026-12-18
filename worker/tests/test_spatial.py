@@ -29,3 +29,23 @@ def test_scene_persists(tmp_path):
     engine.build_demo("Build")
     reopened=SpatialEngine(tmp_path)
     assert len(reopened.snapshot()["scene"]["objects"])==9
+
+def test_concurrent_scene_writes_are_serialized_and_persisted(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    engine = SpatialEngine(tmp_path)
+
+    def add(index):
+        return engine.operation({
+            "operation": "create_primitive",
+            "type": "cube",
+            "name": f"Part-{index}",
+            "parameters": {"size": [0.2, 0.2, 0.2]},
+        })
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(add, range(40)))
+
+    snapshot = engine.snapshot()
+    assert len(snapshot["scene"]["objects"]) == 40
+    reopened = SpatialEngine(tmp_path)
+    assert len(reopened.snapshot()["scene"]["objects"]) == 40

@@ -500,7 +500,7 @@ def spatial_export_obj(authorization: str | None = Header(default=None)):
     auth(authorization)
     lines=["# JARVIS Spatial Forge editable primitive blockout"]
     # Export primitive placeholders as scaled vertices/faces; scene remains editable in scene.json.
-    for i,obj in enumerate(SPATIAL.scene["objects"]):
+    for i,obj in enumerate(SPATIAL.snapshot()["scene"]["objects"]):
         x,y,z=obj["transform"].get("position",[0,0,0]); sx,sy,sz=obj["scale"]
         base=len([line for line in lines if line.startswith("v ")])
         verts=[(-1,-1,-1),(1,-1,-1),(1,1,-1),(-1,1,-1),(-1,-1,1),(1,-1,1),(1,1,1),(-1,1,1)]
