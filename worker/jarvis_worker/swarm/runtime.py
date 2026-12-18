@@ -261,6 +261,32 @@ class SwarmRuntime:
     def messages(self, task_id: str) -> list[dict[str, Any]]:
         return self.store.list_messages(task_id)
 
+    def world_state(self) -> dict[str, Any]:
+        return self.store.get_world_state()
+
+    def record_world_fact(self, agent_id: str, kind: str, content: str,
+                          task_id: str | None = None, entity_id: str | None = None,
+                          confidence: float = 1.0) -> dict[str, Any]:
+        if not get_agent(agent_id):
+            raise KeyError("Agent not found")
+        allowed_kinds = {"observation", "decision", "constraint", "artifact", "issue", "progress"}
+        if kind not in allowed_kinds:
+            raise ValueError("Unsupported world fact kind")
+        if not isinstance(content, str) or not 1 <= len(content.strip()) <= 1000:
+            raise ValueError("World fact content must contain 1 to 1000 characters")
+        if task_id is not None and (not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 64):
+            raise ValueError("Invalid task id")
+        if entity_id is not None and (not isinstance(entity_id, str) or not entity_id.strip() or len(entity_id) > 128):
+            raise ValueError("Invalid entity id")
+        if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0.0 <= confidence <= 1.0:
+            raise ValueError("Confidence must be between 0 and 1")
+        fact = {
+            "fact_id": str(uuid.uuid4()), "agent_id": agent_id, "kind": kind,
+            "content": content.strip(), "task_id": task_id, "entity_id": entity_id,
+            "confidence": float(confidence), "created_at": int(time.time())
+        }
+        return self.store.add_world_fact(fact)
+
     def memory(self, agent_id: str) -> dict[str, Any]:
         if not get_agent(agent_id):
             raise KeyError("Agent not found")
