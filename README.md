@@ -114,3 +114,8 @@ After a GLB export, Spatial Forge can load the saved file into an interactive Fi
 ## Local GGUF model discovery
 
 The Agent Console can query the configured OpenAI-compatible local inference server's `/models` endpoint, display discovered model IDs and let the user select one before saving settings. Discovery has a short timeout and never falls back to a cloud provider; an unavailable server is reported explicitly.
+
+
+## Hybrid local-model NanoSwarm supervisor
+
+When a local GGUF/OpenAI-compatible model is configured, NanoSwarm sends the completed specialist reports to it for a bounded supervisor review. Only one model inference is allowed at a time across the worker; specialist planning remains parallel and deterministic. If the model is not configured or is unreachable, the supervisor falls back to deterministic coordination. A text review does not count as visual verification: Blender/render telemetry is still required for that.
