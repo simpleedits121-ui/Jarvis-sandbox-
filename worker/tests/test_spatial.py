@@ -49,3 +49,41 @@ def test_concurrent_scene_writes_are_serialized_and_persisted(tmp_path):
     assert len(snapshot["scene"]["objects"]) == 40
     reopened = SpatialEngine(tmp_path)
     assert len(reopened.snapshot()["scene"]["objects"]) == 40
+
+
+def test_swarm_run_task_is_idempotent(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    task = runtime.create_task("Build a small character")
+    first = runtime.run_task(task["task_id"])
+    message_count = len(runtime.messages(task["task_id"]))
+    memory_counts = {
+        agent["agent_id"]: len(runtime.memory(agent["agent_id"])["entries"])
+        for agent in runtime.agents()
+    }
+
+    second = runtime.run_task(task["task_id"])
+
+    assert first["status"] == "review"
+    assert second["status"] == "review"
+    assert len(runtime.messages(task["task_id"])) == message_count
+    assert {
+        agent["agent_id"]: len(runtime.memory(agent["agent_id"])["entries"])
+        for agent in runtime.agents()
+    } == memory_counts
+
+
+def test_concurrent_swarm_run_executes_task_once(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    task = runtime.create_task("Build a small character")
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(lambda _: runtime.run_task(task["task_id"]), range(6)))
+
+    assert all(result["status"] == "review" for result in results)
+    assert len(runtime.messages(task["task_id"])) == len(task["subtasks"]) + 1
+    assert len(runtime.memory("design")["entries"]) == 1
