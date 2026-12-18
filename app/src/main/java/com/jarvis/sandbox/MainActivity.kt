@@ -561,7 +561,7 @@ fun FilesScreen(workspace: File, refresh: Int, onImport: () -> Unit, onSelect: (
         }
         if (files.isEmpty()) Text("No files yet. Import a model, image, source file or project archive.", color = Muted)
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(files) { entry ->
+            items(files, key = { it.file.absolutePath }) { entry ->
                 val file = entry.file
                 Card(colors = CardDefaults.cardColors(containerColor = Panel), modifier = Modifier.fillMaxWidth().clickable { onSelect(file) }) {
                     Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -579,13 +579,33 @@ fun FilesScreen(workspace: File, refresh: Int, onImport: () -> Unit, onSelect: (
     }
 }
 
+private data class FileDetailMetadata(val isDirectory: Boolean, val isFile: Boolean, val sizeBytes: Long, val extension: String)
+
 @Composable
 fun FileDetailScreen(file: File?, onBack: () -> Unit, onExport: () -> Unit, onDelete: (File) -> Unit) {
+    var metadata by remember(file) { mutableStateOf<FileDetailMetadata?>(null) }
+    LaunchedEffect(file) {
+        metadata = withContext(Dispatchers.IO) {
+            file?.let {
+                runCatching {
+                    FileDetailMetadata(it.isDirectory, it.isFile, if (it.isFile) it.length() else 0L, it.extension)
+                }.getOrNull()
+            }
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         TextButton(onClick = onBack) { Text("← Back to files") }
         Text(file?.name ?: "No file selected", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text(file?.let { if (it.isDirectory) "Directory" else "${it.length()} bytes • ${it.extension}" } ?: "", color = Muted)
-        if (file?.isFile == true) Button(onClick = onExport, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.FileUpload, null); Text(" Export file") }
+        Text(
+            when {
+                file == null -> ""
+                metadata == null -> "Reading file details…"
+                metadata!!.isDirectory -> "Directory"
+                else -> "${metadata!!.sizeBytes} bytes • ${metadata!!.extension}"
+            },
+            color = Muted
+        )
+        if (metadata?.isFile == true) Button(onClick = onExport, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.FileUpload, null); Text(" Export file") }
         if (file != null) OutlinedButton(onClick = { onDelete(file) }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Delete, null); Text(" Delete") }
         Text("Files are stored in the app-private workspace. Export creates a copy; it does not move the original.", color = Muted, fontSize = 12.sp)
     }
