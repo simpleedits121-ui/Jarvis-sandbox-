@@ -84,6 +84,7 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
     ) { mutableStateListOf<AgentApproval>() }
 
     fun refreshApprovals() {
+        if (!requestScope.isActive) return
         val base = workerUrl
         val token = workerToken
         thread {
@@ -116,7 +117,7 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
                 }.onFailure { configStatus = "Worker unavailable: ${it.message}" }
                 busy = false
             }
-            refreshApprovals()
+            if (requestScope.isActive) refreshApprovals()
         }
     }
 
