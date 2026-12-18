@@ -97,11 +97,12 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
         handStatus = if (detector != null) "Hand tracking ready • offline inference" else "Hand model unavailable • touch controls remain active"
     }
 
+    val latestRoomAnchor = rememberUpdatedState(roomAnchor)
     DisposableEffect(Unit) {
         onDispose {
             landmarkerState.value?.close()
             worker.shutdownNow()
-            roomAnchor?.detach()
+            latestRoomAnchor.value?.detach()
         }
     }
 
@@ -151,8 +152,9 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
                     } else {
                         lastInference.set(now)
                         worker.execute {
+                            var mpImage: com.google.mediapipe.framework.image.MPImage? = null
                             try {
-                                val mpImage = MediaImageBuilder(cameraImage).build()
+                                mpImage = MediaImageBuilder(cameraImage).build()
                                 val options = ImageProcessingOptions.builder()
                                     .setRotationDegrees(0)
                                     .build()
@@ -232,6 +234,9 @@ fun ImmersiveARWorkspace(onExit: () -> Unit, onOpenModule: (String) -> Unit = {}
                             } catch (_: Exception) {
                                 // Camera frames can be temporarily unavailable while ARCore reconfigures.
                             } finally {
+                                // Release MediaPipe's native image wrapper and the camera frame
+                                // after every inference to avoid native-memory growth.
+                                runCatching { mpImage?.close() }
                                 runCatching { cameraImage.close() }
                                 frameBusy.set(false)
                             }
