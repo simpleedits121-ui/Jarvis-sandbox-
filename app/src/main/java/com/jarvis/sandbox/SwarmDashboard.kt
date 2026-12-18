@@ -104,7 +104,7 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
                     val lines = mutableListOf<String>()
                     val subtasks = json.optJSONArray("subtasks")
                     if (subtasks != null) for (i in 0 until subtasks.length()) { val item = subtasks.optJSONObject(i) ?: continue; lines.add("${item.optString("agent_name")}: ${item.optString("status")}\n${item.optString("result")}") }
-                    taskDetail = lines.joinToString("\n\n") + "\n\nSupervisor: " + (json.optJSONObject("review")?.optString("note") ?: "Review pending")
+                    taskDetail = (lines.joinToString("\n\n") + "\n\nSupervisor: " + (json.optJSONObject("review")?.optString("note") ?: "Review pending")).take(12000)
                     selectedTaskId = task.id
                     status = "Coordination run finished • review required"
                 }.onFailure { status = "Run failed: ${it.message}" }
@@ -156,7 +156,7 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
             }
             item {
                 Text("CREATE TASK", color = Color(0xFF55D6FF), fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
-                OutlinedTextField(value = goal, onValueChange = { goal = it }, modifier = Modifier.fillMaxWidth(), label = { Text("What should the character team work on?") }, minLines = 2, maxLines = 4)
+                OutlinedTextField(value = goal, onValueChange = { goal = it.take(2000) }, modifier = Modifier.fillMaxWidth(), label = { Text("What should the character team work on?") }, minLines = 2, maxLines = 4)
                 Button(onClick = { createTask() }, enabled = !busy && goal.trim().length >= 3, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.RocketLaunch, null); Spacer(Modifier.width(7.dp)); Text("Create Swarm Task")
                 }
@@ -172,7 +172,7 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = { runTask(task) }, enabled = !busy && task.status != "review", modifier = Modifier.weight(1f)) { Text("Run team") }
-                            OutlinedButton(onClick = { selectedTaskId = task.id; taskDetail = task.review.ifBlank { "No review report yet." } }, modifier = Modifier.weight(1f)) { Text("Details") }
+                            OutlinedButton(onClick = { selectedTaskId = task.id; taskDetail = task.review.ifBlank { "No review report yet." }.take(12000) }, modifier = Modifier.weight(1f)) { Text("Details") }
                         }
                     }
                 }
