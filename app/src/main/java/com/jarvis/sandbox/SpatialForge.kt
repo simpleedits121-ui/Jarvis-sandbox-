@@ -214,9 +214,11 @@ private fun ForgeViewport(
         }
         var faceCount = 0
         objects.forEach { part ->
-            val color = when (part.region.lowercase()) {
-                "head", "face_detail" -> Color(0xFFFFC5A8)
-                "limb" -> Color(0xFF7BB7D8)
+            // Avoid allocating a lowercase copy of the region string on every frame.
+            val color = when {
+                part.region.equals("head", ignoreCase = true) ||
+                    part.region.equals("face_detail", ignoreCase = true) -> Color(0xFFFFC5A8)
+                part.region.equals("limb", ignoreCase = true) -> Color(0xFF7BB7D8)
                 else -> Color(0xFF55D6FF)
             }
             for (vertexIndex in FORGE_CUBE_VERTICES.indices) {
