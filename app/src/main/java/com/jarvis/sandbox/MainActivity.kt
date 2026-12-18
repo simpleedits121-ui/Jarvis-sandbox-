@@ -249,7 +249,7 @@ fun SandboxApp(workspace: File) {
                                 "Apps" -> InstalledAppsScreen()
                                 "Agent" -> AgentScreen(workerUrl = workerUrl, workerToken = workerToken)
                                 "Swarm" -> SwarmDashboard(workerUrl = workerUrl, workerToken = workerToken)
-                                "Spatial Forge" -> SpatialForgeScreen(workerUrl = workerUrl, workerToken = workerToken, onExportGlb = { downloadSpatialGlb(workerUrl, workerToken, workspace) { result -> output = result; refresh++ } })
+                                "Spatial Forge" -> SpatialForgeScreen(workerUrl = workerUrl, workerToken = workerToken, onExportGlb = { callback -> downloadSpatialGlb(workerUrl, workerToken, workspace, callback) })
                                 "Files" -> FilesScreen(workspace, refresh,
                                     onImport = { importLauncher.launch(arrayOf("*/*")) },
                                     onSelect = { selectedFile = it })
