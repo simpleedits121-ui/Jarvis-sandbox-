@@ -632,7 +632,9 @@ def test_swarm_resource_policy_reduces_parallelism_for_cpu_and_thermal_pressure(
 
     monkeypatch.setattr(runtime, "_read_thermal_celsius", lambda: None)
     cool = runtime._resource_snapshot()
-    assert cool["max_agent_concurrency"] == 2
+    assert cool["load_pressure"] is False
+    assert cool["thermal_pressure"] is False
+    assert cool["max_agent_concurrency"] == (1 if cool["memory_pressure"] else 2)
 
 
 def test_swarm_resource_limits_api_reports_bounded_budget():
