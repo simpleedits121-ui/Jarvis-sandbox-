@@ -282,8 +282,35 @@ class SwarmRuntime:
     def messages(self, task_id: str) -> list[dict[str, Any]]:
         return self.store.list_messages(task_id)
 
-    def world_state(self) -> dict[str, Any]:
-        return self.store.get_world_state()
+    def world_state(self, task_id: str | None = None, entity_id: str | None = None,
+                    agent_id: str | None = None, kind: str | None = None,
+                    limit: int = 200) -> dict[str, Any]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+            raise ValueError("World memory limit must be between 1 and 200")
+        filters = {
+            "task_id": task_id, "entity_id": entity_id,
+            "agent_id": agent_id, "kind": kind,
+        }
+        for name, value in filters.items():
+            if value is not None and (
+                not isinstance(value, str) or not value.strip()
+                or len(value) > (24 if name == "kind" else 128)
+            ):
+                raise ValueError(f"Invalid {name} filter")
+        if kind is not None and kind not in {
+            "observation", "decision", "constraint", "artifact", "issue", "progress"
+        }:
+            raise ValueError("Unsupported world fact kind filter")
+
+        state = self.store.get_world_state()
+        facts = [
+            fact for fact in state.get("facts", [])
+            if all(value is None or fact.get(name) == value
+                   for name, value in filters.items())
+        ]
+        state["total_facts"] = len(facts)
+        state["facts"] = facts[-limit:]
+        return state
 
     def record_world_fact(self, agent_id: str, kind: str, content: str,
                           task_id: str | None = None, entity_id: str | None = None,
