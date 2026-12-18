@@ -34,6 +34,9 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val Bg = Color(0xFF080D16)
 private val Panel = Color(0xFF111B2B)
@@ -54,6 +57,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun SandboxApp(workspace: File) {
     val context = LocalContext.current
+    val ioScope = rememberCoroutineScope()
     var page by remember { mutableStateOf("Home") }
     DisposableEffect(page) {
         val window = (context as Activity).window
@@ -95,23 +99,38 @@ fun SandboxApp(workspace: File) {
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
-            runCatching {
-                val name = queryName(context.contentResolver, uri) ?: "import_${System.currentTimeMillis()}"
-                val safe = File(workspace, name).canonicalFile
-                require(safe.parentFile == workspace.canonicalFile)
-                context.contentResolver.openInputStream(uri)?.use { input -> safe.outputStream().use(input::copyTo) }
-                refresh++
-                output = "Imported: ${safe.name}"
-            }.onFailure { output = "Import failed: ${it.message}" }
+            ioScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val name = queryName(context.contentResolver, uri) ?: "import_${System.currentTimeMillis()}"
+                        val safe = File(workspace, name).canonicalFile
+                        require(safe.parentFile == workspace.canonicalFile)
+                        val input = context.contentResolver.openInputStream(uri) ?: error("Unable to open selected file")
+                        input.use { source -> safe.outputStream().use(source::copyTo) }
+                        safe.name
+                    }
+                }
+                result.onSuccess { name ->
+                    refresh++
+                    output = "Imported: $name"
+                }.onFailure { output = "Import failed: ${it.message}" }
+            }
         }
     }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
         val file = selectedFile
         if (uri != null && file != null && file.isFile) {
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { input -> input.copyTo(out) } }
-                output = "Exported: ${file.name}"
-            }.onFailure { output = "Export failed: ${it.message}" }
+            ioScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val destination = context.contentResolver.openOutputStream(uri) ?: error("Unable to open export destination")
+                        destination.use { out -> file.inputStream().use { input -> input.copyTo(out) } }
+                        file.name
+                    }
+                }
+                result.onSuccess { output = "Exported: $it" }
+                    .onFailure { output = "Export failed: ${it.message}" }
+            }
         }
     }
 
@@ -331,7 +350,12 @@ fun SandboxApp(workspace: File) {
 
 @Composable
 fun HomeScreen(workspace: File, onNavigate: (String) -> Unit) {
-    val fileCount = remember(workspace) { workspace.walkTopDown().count { it.isFile } }
+    var fileCount by remember(workspace) { mutableIntStateOf(0) }
+    LaunchedEffect(workspace) {
+        fileCount = withContext(Dispatchers.IO) {
+            runCatching { workspace.walkTopDown().count { it.isFile } }.getOrDefault(0)
+        }
+    }
     val modules = listOf(
         Triple("Agent", "Your AI operator", Icons.Default.Psychology),
         Triple("Swarm", "Specialist agents", Icons.Default.Groups),
