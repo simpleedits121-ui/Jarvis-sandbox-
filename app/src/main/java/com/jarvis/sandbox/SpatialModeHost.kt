@@ -41,7 +41,7 @@ fun SpatialOSScreen(onExit: () -> Unit = {}, onOpenModule: (String) -> Unit = {}
     var launcherVisible by remember { mutableStateOf(true) }
     var launcherOffset by remember { mutableStateOf(Offset.Zero) }
     var pendingModule by remember { mutableStateOf<String?>(null) }
-    val spatialStateHolder = rememberSaveableStateHolder()
+    val spatialStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
     Box(Modifier.fillMaxSize().background(Color(0xFF05080E))) {
         // Do not crossfade heavyweight camera/AR surfaces: only one spatial
