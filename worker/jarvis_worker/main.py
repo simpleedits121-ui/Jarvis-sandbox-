@@ -337,7 +337,7 @@ async def discover_agent_local_models(authorization: str | None = Header(default
 @app.post("/api/v1/agent/chat")
 async def agent_chat(req: AgentChatRequest, authorization: str | None = Header(default=None)):
     auth(authorization)
-    return await handle_chat(APP_ROOT, req)
+    return await handle_chat(APP_ROOT, req, spatial_engine=SPATIAL)
 
 @app.get("/api/v1/agent/approvals")
 def get_agent_approvals(authorization: str | None = Header(default=None)):

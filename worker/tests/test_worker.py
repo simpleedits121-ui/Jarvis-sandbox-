@@ -64,6 +64,12 @@ def test_cpu_worker_creates_scene_package_without_model():
     script = (project / "scene.py").read_text()
     compile(script, str(project / "scene.py"), "exec")
     assert action["object_count"] >= 10
+    spatial_action = next(row["result"] for row in data["actions"] if row.get("result", {}).get("type") == "spatial_scene")
+    assert spatial_action["created_objects"] >= 10
+    glb = (root / spatial_action["glb_path"]).read_bytes()
+    assert glb[:4] == b"glTF"
+    live_scene = client.get("/api/v1/spatial/scene").json()
+    assert len(live_scene["scene"]["objects"]) >= spatial_action["created_objects"]
 
 
 def test_destructive_action_waits_for_approval():

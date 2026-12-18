@@ -16,6 +16,8 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 from .workers import build_scene_project
+from .spatial import SpatialEngine
+from .spatial.export import export_scene
 
 SYSTEM_PROMPT = """You are JARVIS, the director of a CPU-first Android production worker swarm.
 You do not pretend to control Android apps unless a registered tool does so. You can delegate safe tasks to local workers.
@@ -23,11 +25,12 @@ Available tools:
 - list_workspace: no arguments; list files and folders in the JARVIS worker workspace.
 - read_text_file: {\"name\":\"relative/path\"}; read a small text file in the workspace.
 - create_text_file: {\"name\":\"file.txt\",\"content\":\"...\"}; create a NEW text file. Existing files require user approval to overwrite.
-- create_blender_scene: {\"name\":\"anime_lab\",\"description\":\"...\"}; delegates to Geometry, Material, World, Camera, Animation and Quality workers. It creates a Blender Python build script and OBJ/MTL preview using CPU procedural geometry.
+- create_blender_scene: {\"name\":\"anime_lab\",\"description\":\"...\"}; creates a Blender Python build script and OBJ/MTL preview.
+- create_spatial_scene: {\"name\":\"anime_lab\",\"description\":\"...\"}; creates an editable local Spatial Forge scene and exports a GLB without cloud inference.
 - delete_file: {\"name\":\"relative/path\"}; always asks user approval before deletion.
 - run_blender_project: {\"name\":\"project-folder\"}; always asks user approval. Only works if a Blender executable is available to the Termux worker.
 Return ONLY a JSON object: {\"reply\":\"short natural language response\",\"actions\":[{\"tool\":\"tool_name\",\"arguments\":{}}]}.
-Use an empty actions array when no tool is needed. Never return shell commands, Python code, arbitrary scripts, URLs to download, or tools not listed above. Never request destructive action without explaining why. For a scene request, call create_blender_scene. For a request involving a person's photo, explain that the current procedural scene worker only creates a placeholder and does not reconstruct identity from the photo yet.
+Use an empty actions array when no tool is needed. Never return shell commands, Python code, arbitrary scripts, URLs to download, or tools not listed above. Never request destructive action without explaining why. For a scene request, call both create_blender_scene and create_spatial_scene when available. For a request involving a person's photo, explain that the current procedural scene worker only creates a placeholder and does not reconstruct identity from the photo yet.
 """
 
 class AgentConfigRequest(BaseModel):
@@ -211,7 +214,126 @@ def run_approved_action(root: Path, action: str, args: dict[str, Any]) -> dict[s
     raise HTTPException(400, "Unsupported approved action.")
 
 
-def execute_tool(root: Path, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+
+def build_spatial_scene(root: Path, name: str, description: str,
+                        spatial_engine: SpatialEngine | None = None) -> dict[str, Any]:
+    """Create an editable, offline primitive scene and export it as GLB."""
+    engine = spatial_engine or SpatialEngine(root)
+    safe_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(name or "jarvis_scene")).strip("_")[:48] or "jarvis_scene"
+    lower = description.lower()
+
+    floor_color = [0.10, 0.15, 0.22, 1.0]
+    wall_color = [0.18, 0.24, 0.32, 1.0]
+    wood_color = [0.42, 0.25, 0.14, 1.0]
+    metal_color = [0.34, 0.42, 0.50, 1.0]
+    screen_color = [0.10, 0.65, 0.88, 1.0]
+    accent_color = [0.20, 0.85, 0.72, 1.0]
+
+    if any(word in lower for word in ("lab", "laboratory", "science", "research")):
+        preset = "laboratory"
+        specs = [
+            ("Floor", "plane", [0,0,0], [4,0.1,4], floor_color),
+            ("BackWall", "cube", [0,1.5,-3.6], [4,1.5,0.08], wall_color),
+            ("LeftWall", "cube", [-3.6,1.5,0], [0.08,1.5,3.6], wall_color),
+            ("LabBench", "cube", [0,0.92,0], [1.75,0.09,0.68], metal_color),
+            ("BenchLegL", "cube", [-1.45,0.43,0], [0.09,0.48,0.58], metal_color),
+            ("BenchLegR", "cube", [1.45,0.43,0], [0.09,0.48,0.58], metal_color),
+            ("MainDisplay", "cube", [0.1,1.62,-0.42], [0.68,0.43,0.055], screen_color),
+            ("DisplayStand", "cylinder", [0.1,1.12,-0.42], [0.055,0.20,0.055], metal_color),
+            ("ReactorCore", "sphere", [-0.95,1.34,0.05], [0.28,0.28,0.28], accent_color),
+            ("CorePedestal", "cylinder", [-0.95,1.05,0.05], [0.32,0.06,0.32], metal_color),
+            ("VesselA", "cylinder", [0.85,1.22,0.10], [0.12,0.30,0.12], [0.35,0.78,0.86,0.8]),
+            ("VesselB", "cylinder", [1.22,1.16,0.10], [0.10,0.24,0.10], [0.28,0.72,0.62,0.8]),
+            ("Storage", "cube", [-2.6,0.9,-2.7], [0.55,0.9,0.35], wall_color),
+            ("CeilingLight", "cube", [0,2.92,-0.6], [1.1,0.035,0.12], [0.72,0.90,1.0,1]),
+            ("ControlConsole", "cube", [0.0,1.08,0.65], [0.48,0.12,0.30], accent_color),
+        ]
+    elif any(word in lower for word in ("bedroom", "sleep", "bed")):
+        preset = "bedroom"
+        specs = [
+            ("Floor", "plane", [0,0,0], [4,0.1,4], floor_color),
+            ("BackWall", "cube", [0,1.5,-3.6], [4,1.5,0.08], wall_color),
+            ("BedFrame", "cube", [0,0.35,-0.5], [1.15,0.22,1.75], wood_color),
+            ("Mattress", "cube", [0,0.62,-0.5], [1.08,0.16,1.65], [0.78,0.82,0.88,1]),
+            ("Headboard", "cube", [0,1.1,-2.1], [1.18,0.62,0.10], wood_color),
+            ("PillowL", "cube", [-0.52,0.86,-1.65], [0.42,0.12,0.32], [0.9,0.92,0.96,1]),
+            ("PillowR", "cube", [0.52,0.86,-1.65], [0.42,0.12,0.32], [0.9,0.92,0.96,1]),
+            ("Nightstand", "cube", [-1.65,0.55,-1.5], [0.42,0.5,0.42], wood_color),
+            ("BedsideLamp", "cylinder", [-1.65,1.18,-1.5], [0.16,0.28,0.16], [0.9,0.72,0.36,1]),
+            ("Wardrobe", "cube", [2.6,1.2,-2.8], [0.65,1.2,0.42], wood_color),
+            ("Window", "cube", [0,1.9,-3.48], [1.1,0.72,0.035], screen_color),
+        ]
+    elif any(word in lower for word in ("workshop", "garage", "maker")):
+        preset = "workshop"
+        specs = [
+            ("Floor", "plane", [0,0,0], [4,0.1,4], floor_color),
+            ("BackWall", "cube", [0,1.5,-3.6], [4,1.5,0.08], wall_color),
+            ("Workbench", "cube", [0,0.92,0], [1.8,0.10,0.72], wood_color),
+            ("WorkbenchLegL", "cube", [-1.55,0.44,0], [0.1,0.48,0.62], metal_color),
+            ("WorkbenchLegR", "cube", [1.55,0.44,0], [0.1,0.48,0.62], metal_color),
+            ("ToolRack", "cube", [0,2.05,-3.45], [1.5,0.5,0.08], metal_color),
+            ("ToolA", "cylinder", [-0.9,2.05,-3.25], [0.06,0.38,0.06], accent_color),
+            ("ToolB", "cylinder", [-0.55,2.05,-3.25], [0.06,0.32,0.06], screen_color),
+            ("Machine", "cube", [1.85,0.82,-1.2], [0.55,0.82,0.55], metal_color),
+            ("MachineCore", "sphere", [1.85,1.0,-0.6], [0.22,0.22,0.22], accent_color),
+            ("Storage", "cube", [-2.65,1.0,-2.8], [0.5,1.0,0.4], wall_color),
+            ("WorkLight", "cube", [0,2.85,0], [0.9,0.04,0.12], [0.95,0.78,0.42,1]),
+        ]
+    else:
+        preset = "studio"
+        specs = [
+            ("Floor", "plane", [0,0,0], [4,0.1,4], floor_color),
+            ("BackWall", "cube", [0,1.5,-3.6], [4,1.5,0.08], wall_color),
+            ("LeftWall", "cube", [-3.6,1.5,0], [0.08,1.5,3.6], wall_color),
+            ("DeskTop", "cube", [0,0.92,0], [1.55,0.09,0.68], wood_color),
+            ("DeskLegL", "cube", [-1.34,0.44,0], [0.10,0.48,0.58], metal_color),
+            ("DeskLegR", "cube", [1.34,0.44,0], [0.10,0.48,0.58], metal_color),
+            ("Monitor", "cube", [0,1.62,-0.42], [0.72,0.43,0.055], screen_color),
+            ("MonitorStand", "cylinder", [0,1.12,-0.42], [0.06,0.20,0.06], metal_color),
+            ("Keyboard", "cube", [0,1.08,0.48], [0.52,0.035,0.18], metal_color),
+            ("ChairSeat", "cube", [0,0.62,1.35], [0.55,0.10,0.50], [0.20,0.26,0.34,1]),
+            ("ChairBack", "cube", [0,1.22,1.78], [0.55,0.55,0.10], [0.20,0.26,0.34,1]),
+            ("LampBase", "cylinder", [1.2,1.06,-0.1], [0.22,0.05,0.22], metal_color),
+            ("LampStem", "cylinder", [1.2,1.42,-0.1], [0.035,0.35,0.035], metal_color),
+            ("LampShade", "capsule", [1.2,1.82,-0.1], [0.20,0.14,0.20], [0.94,0.72,0.34,1]),
+            ("Shelf", "cube", [-2.8,1.75,-2.9], [0.55,0.08,0.42], wood_color),
+            ("PlantPot", "cylinder", [-2.3,0.3,-1.8], [0.22,0.3,0.22], [0.55,0.28,0.18,1]),
+            ("Plant", "sphere", [-2.3,0.75,-1.8], [0.34,0.42,0.34], [0.18,0.55,0.30,1]),
+        ]
+
+    snapshot = spatial_engine.snapshot() if spatial_engine is not None else engine.snapshot()
+    current = snapshot["scene"].get("objects", [])
+    if len(current) + len(specs) > 512:
+        raise ValueError(f"Scene needs {len(specs)} free object slots; only {512-len(current)} remain")
+
+    created = []
+    for object_name, kind, position, size, color in specs:
+        parameters = {"radius": size} if kind == "sphere" else {"size": size}
+        obj = engine.operation({
+            "operation": "create_primitive", "type": kind,
+            "name": f"{safe_name}_{object_name}"[:64], "parameters": parameters,
+            "transform": {"position": position, "rotation": [0,0,0]},
+            "region": preset, "worker": "local_scene_builder",
+        })
+        engine.operation({
+            "operation": "assign_material", "object_id": obj["id"],
+            "material": {"base_color": list(color), "roughness": 0.58},
+            "worker": "local_material_worker",
+        })
+        created.append(obj)
+
+    scene = engine.snapshot()["scene"]
+    output = root / "outputs" / "jarvis_spatial_scene.glb"
+    report = export_scene(scene, output)
+    return {
+        "type": "spatial_scene", "preset": preset, "name": safe_name,
+        "created_objects": len(created), "total_objects": len(scene.get("objects", [])),
+        "glb_path": str(output.relative_to(root)), "download": "/api/v1/spatial/export/glb",
+        "export": report, "note": "Editable local primitive scene. Procedural blockout only; not photoreal image reconstruction.",
+    }
+
+
+def execute_tool(root: Path, tool: str, args: dict[str, Any], spatial_engine: SpatialEngine | None = None) -> dict[str, Any]:
     if tool == "list_workspace":
         rows = []
         for p in sorted(root.iterdir(), key=lambda x: x.name.lower()):
@@ -240,6 +362,11 @@ def execute_tool(root: Path, tool: str, args: dict[str, Any]) -> dict[str, Any]:
         description = str(args.get("description") or "A stylized cinematic room")[:1000]
         result = build_scene_project(root, name, description)
         return {"ok": True, "result": result}
+    if tool == "create_spatial_scene":
+        name = str(args.get("name") or "jarvis_scene")
+        description = str(args.get("description") or "A stylized cinematic room")[:1000]
+        result = build_spatial_scene(root, name, description, spatial_engine)
+        return {"ok": True, "result": result}
     if tool == "delete_file":
         target = safe_workspace_path(root, str(args.get("name", "")))
         approval = queue_approval(root, "delete_file", {"name": str(target.relative_to(root))},
@@ -253,7 +380,7 @@ def execute_tool(root: Path, tool: str, args: dict[str, Any]) -> dict[str, Any]:
     return {"ok": False, "result": f"Tool not allowed: {tool}"}
 
 
-def deterministic_fallback(root: Path, message: str) -> dict[str, Any]:
+def deterministic_fallback(root: Path, message: str, spatial_engine: SpatialEngine | None = None) -> dict[str, Any]:
     lower = message.lower()
     if any(x in lower for x in ("create", "build", "make", "generate")) and any(
         x in lower for x in ("scene", "lab", "laboratory", "room", "environment", "studio", "workshop")
@@ -261,8 +388,9 @@ def deterministic_fallback(root: Path, message: str) -> dict[str, Any]:
         name_match = re.search(r"(?:named|called)\s+([a-zA-Z0-9_-]+)", message, re.IGNORECASE)
         name = name_match.group(1) if name_match else "jarvis_scene"
         result = execute_tool(root, "create_blender_scene", {"name": name, "description": message})
-        return {"reply": "I used the local CPU worker team to build a procedural scene package. It contains an OBJ preview, material file, scene specification and a Blender Python build script. This is a starter environment, not a finished photoreal character or cinematic.",
-                "provider": "local_worker_fallback", "actions": [result],
+        spatial_result = execute_tool(root, "create_spatial_scene", {"name": name, "description": message}, spatial_engine)
+        return {"reply": "I built a local editable Spatial Forge blockout and a companion Blender project package. The GLB can be previewed in Filament and placed in Immersive AR. This is a procedural starter environment, not photoreal image reconstruction.",
+                "provider": "local_worker_fallback", "actions": [result, spatial_result],
                 "worker_trace": ["Director: decomposed scene request", "Geometry Worker: created primitive layout",
                                  "Material Worker: assigned procedural materials", "World Worker: assembled room layout",
                                  "Cinematography Worker: added camera path and lighting plan", "Quality Worker: validated transforms"]}
@@ -274,7 +402,7 @@ def deterministic_fallback(root: Path, message: str) -> dict[str, Any]:
             "worker_trace": ["Local model: unavailable or not configured", "Remote model: unavailable or not configured", "Safe deterministic workers: ready"]}
 
 
-async def handle_chat(root: Path, request: AgentChatRequest) -> dict[str, Any]:
+async def handle_chat(root: Path, request: AgentChatRequest, spatial_engine: SpatialEngine | None = None) -> dict[str, Any]:
     config = load_config(root)
     messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
     for item in request.history[-16:]:
@@ -302,17 +430,28 @@ async def handle_chat(root: Path, request: AgentChatRequest) -> dict[str, Any]:
                     continue
                 tool = str(action.get("tool", ""))
                 args = action.get("arguments") if isinstance(action.get("arguments"), dict) else {}
-                result = execute_tool(root, tool, args)
+                result = execute_tool(root, tool, args, spatial_engine)
                 results.append(result)
                 if result.get("pending_approval"):
                     traces.append(f"Approval Worker: waiting for approval for {tool}")
                 else:
                     traces.append(f"{tool}: completed" if result.get("ok") else f"{tool}: failed")
+            scene_request = any(word in request.message.lower() for word in ("scene", "lab", "laboratory", "room", "environment", "studio", "workshop"))
+            scene_request = scene_request and any(word in request.message.lower() for word in ("create", "build", "make", "generate"))
+            has_spatial_scene = any(
+                isinstance(row, dict) and isinstance(row.get("result"), dict)
+                and row["result"].get("type") == "spatial_scene" for row in results
+            )
+            if scene_request and not has_spatial_scene:
+                result = execute_tool(root, "create_spatial_scene",
+                                       {"name": "jarvis_scene", "description": request.message}, spatial_engine)
+                results.append(result)
+                traces.append("Spatial Forge: created editable local GLB")
             return {"reply": str(plan.get("reply") or "Task processed."), "provider": provider,
                     "actions": results, "worker_trace": traces, "fallback_errors": errors}
         except Exception as exc:
             errors.append(f"{provider}: {type(exc).__name__}: {str(exc)[:300]}")
-    fallback = deterministic_fallback(root, request.message)
+    fallback = deterministic_fallback(root, request.message, spatial_engine)
     fallback["fallback_errors"] = errors
     return fallback
 
