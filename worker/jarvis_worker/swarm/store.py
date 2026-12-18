@@ -64,6 +64,28 @@ class SwarmStore:
             return {"agent_id": agent_id, "entries": []}
         return self._read(self.memory_dir / f"{agent_id}.json") or {"agent_id": agent_id, "entries": []}
 
+    def get_agent_states(self) -> dict[str, Any]:
+        with self._lock:
+            value = self._read(self.root / "agents.json") or {"agents": {}}
+            agents = value.get("agents", {})
+            return {"agents": agents if isinstance(agents, dict) else {}}
+
+    def set_agent_state(self, agent_id: str, status: str) -> dict[str, Any]:
+        if Path(agent_id).name != agent_id:
+            raise ValueError("Invalid agent id")
+        if status not in {"idle", "paused", "retired"}:
+            raise ValueError("Invalid persisted agent status")
+        with self._lock:
+            path = self.root / "agents.json"
+            current = self._read(path) or {"agents": {}}
+            agents = current.get("agents", {})
+            if not isinstance(agents, dict):
+                agents = {}
+            agents[agent_id] = {"status": status}
+            current["agents"] = agents
+            self._write(path, current)
+            return agents[agent_id]
+
     def get_world_state(self) -> dict[str, Any]:
         """Return the bounded shared world ledger used by every swarm agent."""
         with self._lock:
