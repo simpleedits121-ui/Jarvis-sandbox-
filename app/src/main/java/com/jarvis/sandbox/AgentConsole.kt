@@ -343,7 +343,8 @@ internal fun agentHttp(
     path: String,
     token: String,
     method: String,
-    body: JSONObject? = null
+    body: JSONObject? = null,
+    requestScope: WorkerRequestScope
 ): JSONObject {
     val base = baseUrl.trim().trimEnd('/')
     val connection = (URL(base + path).openConnection() as HttpURLConnection).apply {
