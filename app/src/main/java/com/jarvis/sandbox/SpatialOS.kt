@@ -20,7 +20,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -96,40 +99,48 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
         Modifier.fillMaxSize()
             .background(SpatialBg)
     ) {
-        Canvas(Modifier.fillMaxSize().pointerInput(Unit) {
-            detectDragGestures { change, drag ->
-                change.consume()
-                wallpaperYaw = (wallpaperYaw + drag.x * 0.18f) % 360f
-                wallpaperPitch = (wallpaperPitch + drag.y * 0.12f).coerceIn(-55f, 55f)
-            }
-        }) {
-            drawRect(Brush.verticalGradient(listOf(Color(0xFF07182A), Color(0xFF102D45), Color(0xFF050B17))))
-            val parallaxX = wallpaperYaw / 360f * size.width * 0.42f
-            val parallaxY = wallpaperPitch / 110f * size.height * 0.16f
-            rotate(wallpaperYaw * 0.12f, pivot = center) {
-                drawCircle(Color(0xFF39C8FF).copy(alpha = 0.12f), size.minDimension * 0.62f,
-                    center.copy(x = center.x + size.width * 0.30f - parallaxX * 0.45f, y = center.y + parallaxY * 0.35f))
-                drawCircle(Color(0xFF7C65D8).copy(alpha = 0.11f), size.minDimension * 0.43f,
-                    center.copy(x = center.x - size.width * 0.32f - parallaxX, y = center.y - size.height * 0.12f + parallaxY))
-                drawCircle(Color(0xFF67DFFF).copy(alpha = 0.18f), size.minDimension * 0.22f,
-                    center.copy(x = center.x + size.width * 0.02f - parallaxX * 0.2f, y = center.y + size.height * 0.30f + parallaxY * 0.6f))
-            }
-            val gridStep = 44.dp.toPx()
-            var gridX = (parallaxX % gridStep) - gridStep
-            while (gridX < size.width) {
-                drawLine(Color(0xFF8BA0B6).copy(alpha = 0.045f),
-                    androidx.compose.ui.geometry.Offset(gridX, 0f),
-                    androidx.compose.ui.geometry.Offset(gridX, size.height), 0.7.dp.toPx())
-                gridX += gridStep
-            }
-            var gridY = (parallaxY % gridStep) - gridStep
-            while (gridY < size.height) {
-                drawLine(Color(0xFF8BA0B6).copy(alpha = 0.045f),
-                    androidx.compose.ui.geometry.Offset(0f, gridY),
-                    androidx.compose.ui.geometry.Offset(size.width, gridY), 0.7.dp.toPx())
-                gridY += gridStep
-            }
-        }
+        Canvas(
+            Modifier.fillMaxSize()
+                .drawWithCache {
+                    // Cache the gradient and grid geometry. Touch panning only redraws
+                    // the lightweight parallax layers instead of rebuilding every line.
+                    val background = Brush.verticalGradient(
+                        listOf(Color(0xFF07182A), Color(0xFF102D45), Color(0xFF050B17))
+                    )
+                    val grid = Path().apply {
+                        val step = 44.dp.toPx()
+                        var x = step / 2f
+                        while (x < size.width) {
+                            moveTo(x, 0f); lineTo(x, size.height); x += step
+                        }
+                        var y = step / 2f
+                        while (y < size.height) {
+                            moveTo(0f, y); lineTo(size.width, y); y += step
+                        }
+                    }
+                    onDrawBehind {
+                        drawRect(background)
+                        drawPath(grid, Color(0xFF8BA0B6).copy(alpha = 0.045f), style = Stroke(0.7.dp.toPx()))
+                        val parallaxX = wallpaperYaw / 360f * size.width * 0.42f
+                        val parallaxY = wallpaperPitch / 110f * size.height * 0.16f
+                        rotate(wallpaperYaw * 0.12f, pivot = center) {
+                            drawCircle(Color(0xFF39C8FF).copy(alpha = 0.12f), size.minDimension * 0.62f,
+                                center.copy(x = center.x + size.width * 0.30f - parallaxX * 0.45f, y = center.y + parallaxY * 0.35f))
+                            drawCircle(Color(0xFF7C65D8).copy(alpha = 0.11f), size.minDimension * 0.43f,
+                                center.copy(x = center.x - size.width * 0.32f - parallaxX, y = center.y - size.height * 0.12f + parallaxY))
+                            drawCircle(Color(0xFF67DFFF).copy(alpha = 0.18f), size.minDimension * 0.22f,
+                                center.copy(x = center.x + size.width * 0.02f - parallaxX * 0.2f, y = center.y + size.height * 0.30f + parallaxY * 0.6f))
+                        }
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectDragGestures { change, drag ->
+                        change.consume()
+                        wallpaperYaw = (wallpaperYaw + drag.x * 0.18f) % 360f
+                        wallpaperPitch = (wallpaperPitch + drag.y * 0.12f).coerceIn(-55f, 55f)
+                    }
+                }
+        ) { }
 
         Column(Modifier.fillMaxSize()) {
             Row(
@@ -166,6 +177,7 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                 val maxWidthDp = maxWidth
                 val maxHeightDp = maxHeight
                 panels.sortedBy { it.id == focused }.forEach { panel ->
+                    key(panel.id) {
                     if (!panel.minimized) {
                         val width = (maxWidthDp * 0.92f).coerceAtLeast(200.dp).coerceAtMost(520.dp)
                         val panelHeight = (maxHeightDp * 0.82f).coerceAtLeast(220.dp).coerceAtMost(620.dp)
@@ -179,7 +191,7 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                                     scaleX = panel.scale
                                     scaleY = panel.scale
                                     rotationZ = panel.rotation
-                                    shadowElevation = if (panel.id == focused) 10.dp.toPx() else 1.dp.toPx()
+                                    shadowElevation = if (panel.id == focused) 6.dp.toPx() else 0f
                                 }
                                 .border(
                                     width = if (panel.id == focused) 1.dp else 0.6.dp,
@@ -288,6 +300,7 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
                                 Text("DRAG TO MOVE  •  PINCH TO SCALE  •  TWIST TO ROTATE", color = SpatialAccent.copy(alpha = 0.8f), fontSize = 7.sp, letterSpacing = 0.45.sp)
                             }
                         }
+                    }
                     }
                 }
             }
