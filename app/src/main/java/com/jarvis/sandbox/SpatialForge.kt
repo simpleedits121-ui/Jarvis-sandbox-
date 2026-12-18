@@ -34,7 +34,15 @@ private data class ForgePart(
     val region: String
 )
 
-private data class ForgeFace(val points: List<Offset>, val depth: Float, val color: Color)
+private class ForgeFaceBuffer {
+    val coordinates = FloatArray(8)
+    var depth: Float = 0f
+    var color: Color = Color.White
+}
+
+private val forgeFaceDepthComparator = Comparator<ForgeFaceBuffer> { a, b ->
+    a.depth.compareTo(b.depth)
+}
 
 private val FORGE_CUBE_VERTICES = listOf(
     floatArrayOf(-1f,-1f,-1f), floatArrayOf(1f,-1f,-1f),
@@ -166,6 +174,8 @@ private fun ForgeViewport(
     objects: List<ForgePart>, yaw: Float, pitch: Float, zoom: Float,
     onGesture: (Float, Float, Float) -> Unit, modifier: Modifier = Modifier
 ) {
+    val faceBuffer = remember { Array(128 * FORGE_CUBE_FACES.size) { ForgeFaceBuffer() } }
+    val facePath = remember { Path() }
     Canvas(modifier.pointerInput(Unit) {
         detectTransformGestures { _, pan, gestureZoom, _ -> onGesture(pan.x, pan.y, gestureZoom) }
     }) {
@@ -190,29 +200,41 @@ private fun ForgeViewport(
             drawLine(Color(0x223D6B88), a, b, 1f)
             drawLine(Color(0x223D6B88), c, d, 1f)
         }
-        val faces = mutableListOf<ForgeFace>()
+        var faceCount = 0
         objects.forEach { part ->
             val color = when (part.region.lowercase()) {
                 "head", "face_detail" -> Color(0xFFFFC5A8)
                 "limb" -> Color(0xFF7BB7D8)
                 else -> Color(0xFF55D6FF)
             }
-            val pts = FORGE_CUBE_VERTICES.map { v -> project(part.x + v[0] * part.sx, part.y + v[1] * part.sy, part.z + v[2] * part.sz) }
+            val pts = FORGE_CUBE_VERTICES.map { v ->
+                project(part.x + v[0] * part.sx, part.y + v[1] * part.sy, part.z + v[2] * part.sz)
+            }
             FORGE_CUBE_FACES.forEachIndexed { index, q ->
-                val p = q.map { pts[it].first }
-                val depth = q.map { pts[it].second }.average().toFloat()
+                val face = faceBuffer[faceCount++]
+                var depth = 0f
+                for (corner in 0..3) {
+                    val projected = pts[q[corner]]
+                    face.coordinates[corner * 2] = projected.first.x
+                    face.coordinates[corner * 2 + 1] = projected.first.y
+                    depth += projected.second
+                }
+                face.depth = depth * 0.25f
                 val shade = when (index) { 0, 1 -> 0.72f; 2, 3 -> 1f; else -> 0.84f }
-                faces += ForgeFace(p, depth, Color(color.red * shade, color.green * shade, color.blue * shade, 0.94f))
+                face.color = Color(color.red * shade, color.green * shade, color.blue * shade, 0.94f)
             }
         }
-        faces.sortedBy { it.depth }.forEach { face ->
-            val path = Path().apply {
-                moveTo(face.points.first().x, face.points.first().y)
-                face.points.drop(1).forEach { lineTo(it.x, it.y) }
-                close()
-            }
-            drawPath(path, face.color)
-            drawPath(path, Color(0xFF071321), style = Stroke(width = 1.1f))
+        java.util.Arrays.sort(faceBuffer, 0, faceCount, forgeFaceDepthComparator)
+        for (index in 0 until faceCount) {
+            val face = faceBuffer[index]
+            facePath.reset()
+            facePath.moveTo(face.coordinates[0], face.coordinates[1])
+            facePath.lineTo(face.coordinates[2], face.coordinates[3])
+            facePath.lineTo(face.coordinates[4], face.coordinates[5])
+            facePath.lineTo(face.coordinates[6], face.coordinates[7])
+            facePath.close()
+            drawPath(facePath, face.color)
+            drawPath(facePath, Color(0xFF071321), style = Stroke(width = 1.1f))
         }
         if (objects.isEmpty()) {
             drawCircle(Color(0xFF55D6FF), radius = 5f, center = Offset(cx, cy))
