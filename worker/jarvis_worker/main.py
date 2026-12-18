@@ -451,6 +451,25 @@ def swarm_agents(authorization: str | None = Header(default=None)):
     mode = "local_model_supervised" if config.get("local_model") else "offline_coordination"
     return {"agents": SWARM.agents(), "mode": mode}
 
+@app.get("/api/v1/swarm/agents/{agent_id}/lifecycle")
+def swarm_agent_lifecycle(agent_id: str, authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        return SWARM.agent_lifecycle(agent_id)
+    except KeyError:
+        raise HTTPException(404, "Swarm agent not found.")
+
+@app.post("/api/v1/swarm/agents/{agent_id}/{action}")
+def swarm_set_agent_lifecycle(agent_id: str, action: str,
+                              authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        return SWARM.set_agent_lifecycle(agent_id, action)
+    except KeyError:
+        raise HTTPException(404, "Swarm agent not found.")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
 @app.post("/api/v1/swarm/tasks")
 def swarm_create_task(req: SwarmTaskRequest, authorization: str | None = Header(default=None)):
     auth(authorization)
