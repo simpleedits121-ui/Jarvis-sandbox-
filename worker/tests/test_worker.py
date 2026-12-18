@@ -266,3 +266,64 @@ def test_swarm_agent_failure_isolated_without_losing_other_results(tmp_path, mon
     assert statuses["geometry"] == "blocked"
     assert statuses["design"] == "completed"
     assert result["status"] == "blocked"
+
+
+def test_swarm_batch_runs_tasks_concurrently_with_shared_agent_limit(tmp_path, monkeypatch):
+    import threading
+    import time
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    tasks = [runtime.create_task(f"Build character variation {i}") for i in range(3)]
+    active = 0
+    maximum_active = 0
+    guard = threading.Lock()
+    original = runtime._offline_work
+
+    def measured(agent_id, goal, task_data):
+        nonlocal active, maximum_active
+        with guard:
+            active += 1
+            maximum_active = max(maximum_active, active)
+        try:
+            time.sleep(0.025)
+            return original(agent_id, goal, task_data)
+        finally:
+            with guard:
+                active -= 1
+
+    monkeypatch.setattr(runtime, "_offline_work", measured)
+    result = runtime.run_tasks([task["task_id"] for task in tasks])
+    assert result["requested"] == 3
+    assert result["completed"] == 3
+    assert result["failed"] == 0
+    assert result["task_concurrency_limit"] == 2
+    assert result["agent_concurrency_limit"] == 4
+    assert maximum_active > 1
+    assert maximum_active <= 4
+    assert all(item["status"] == "review" for item in result["results"])
+
+
+def test_swarm_batch_rejects_duplicate_or_oversized_requests(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    task = runtime.create_task("Build a character")
+    with pytest.raises(ValueError, match="Duplicate"):
+        runtime.run_tasks([task["task_id"], task["task_id"]])
+    with pytest.raises(ValueError, match="between 1 and 5"):
+        runtime.run_tasks([])
+
+
+def test_swarm_batch_api_runs_tasks_and_rejects_duplicates():
+    first = client.post("/api/v1/swarm/tasks", json={"goal": "Plan a character scene"}).json()
+    second = client.post("/api/v1/swarm/tasks", json={"goal": "Plan a 3D laboratory"}).json()
+    response = client.post("/api/v1/swarm/tasks/run-batch", json={
+        "task_ids": [first["task_id"], second["task_id"]]
+    })
+    assert response.status_code == 200
+    assert response.json()["completed"] == 2
+    duplicate = client.post("/api/v1/swarm/tasks/run-batch", json={
+        "task_ids": [first["task_id"], first["task_id"]]
+    })
+    assert duplicate.status_code == 400

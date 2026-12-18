@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
+import org.json.JSONArray
 import kotlin.concurrent.thread
 
 private data class SwarmAgentUi(val id: String, val name: String, val role: String, val objective: String)
@@ -108,6 +109,36 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
                     selectedTaskId = task.id
                     status = "Coordination run finished • review required"
                 }.onFailure { status = "Run failed: ${it.message}" }
+                busy = false
+                refresh()
+            }
+        }
+    }
+
+    fun runQueuedTasks() {
+        val queued = tasks.filter { it.status == "queued" }.take(5)
+        if (queued.isEmpty() || busy) return
+        busy = true
+        status = "Running ${queued.size} queued tasks with a shared four-agent resource limit…"
+        thread {
+            val payload = JSONObject().put("task_ids", JSONArray().apply {
+                queued.forEach { put(it.id) }
+            })
+            val result = runCatching {
+                agentHttp(workerUrl, "/api/v1/swarm/tasks/run-batch", workerToken, "POST", payload, requestScope = requestScope)
+            }
+            requestScope.postMain {
+                result.onSuccess { json ->
+                    val lines = mutableListOf<String>()
+                    val rows = json.optJSONArray("results")
+                    if (rows != null) for (i in 0 until rows.length()) {
+                        val item = rows.optJSONObject(i) ?: continue
+                        lines.add(item.optString("goal") + " • " + item.optString("status"))
+                    }
+                    taskDetail = lines.joinToString("\\n").take(12000)
+                    selectedTaskId = queued.first().id
+                    status = "Batch finished • ${json.optInt("completed")}/${json.optInt("requested")} tasks reached review"
+                }.onFailure { status = "Batch run failed: ${it.message}" }
                 busy = false
                 refresh()
             }

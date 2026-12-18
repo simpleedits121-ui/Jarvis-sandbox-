@@ -17,6 +17,9 @@ class SwarmRuntime:
         self.store = SwarmStore(workspace)
         self._task_locks_guard = threading.Lock()
         self._task_locks: dict[str, threading.Lock] = {}
+        # Shared budget across simultaneous tasks keeps future model-backed agents
+        # from multiplying CPU/memory pressure on the phone.
+        self._agent_slots = threading.BoundedSemaphore(4)
 
     def _task_lock(self, task_id: str) -> threading.Lock:
         # A task can be submitted by multiple UI refreshes or callers at once.
@@ -27,6 +30,10 @@ class SwarmRuntime:
                 lock = threading.Lock()
                 self._task_locks[task_id] = lock
             return lock
+
+    def _execute_agent_work(self, agent_id: str, goal: str, task: dict[str, Any]) -> str:
+        with self._agent_slots:
+            return self._offline_work(agent_id, goal, task)
 
     def agents(self) -> list[dict[str, object]]:
         return public_agents()
@@ -96,7 +103,7 @@ class SwarmRuntime:
         worker_count = min(4, max(1, len(parallel_tasks)))
         with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="jarvis-agent") as pool:
             futures = {
-                pool.submit(self._offline_work, item["agent_id"], task["goal"], task): item
+                pool.submit(self._execute_agent_work, item["agent_id"], task["goal"], task): item
                 for item in parallel_tasks
             }
             for future in as_completed(futures):
@@ -119,7 +126,7 @@ class SwarmRuntime:
         for subtask in supervisor_tasks:
             subtask["status"] = "running"
             try:
-                result = self._offline_work("supervisor", task["goal"], task)
+                result = self._execute_agent_work("supervisor", task["goal"], task)
             except Exception as exc:
                 subtask["status"] = "blocked"
                 subtask["result"] = f"Agent execution failed: {type(exc).__name__}"
@@ -143,6 +150,32 @@ class SwarmRuntime:
         task["updated_at"] = int(time.time())
         self.store.save_task(task)
         return task
+
+    def run_tasks(self, task_ids: list[str]) -> dict[str, Any]:
+        """Run up to five independent tasks concurrently under one shared agent budget."""
+        if not isinstance(task_ids, list) or not 1 <= len(task_ids) <= 5:
+            raise ValueError("Provide between 1 and 5 task IDs")
+        if any(not isinstance(task_id, str) or not task_id.strip() for task_id in task_ids):
+            raise ValueError("Task IDs must be non-empty strings")
+        if len(set(task_ids)) != len(task_ids):
+            raise ValueError("Duplicate task IDs are not allowed")
+
+        results: dict[str, dict[str, Any]] = {}
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        with ThreadPoolExecutor(max_workers=min(2, len(task_ids)), thread_name_prefix="jarvis-task") as pool:
+            futures = {pool.submit(self.run_task, task_id): task_id for task_id in task_ids}
+            for future in as_completed(futures):
+                task_id = futures[future]
+                try:
+                    results[task_id] = future.result()
+                except KeyError:
+                    results[task_id] = {"task_id": task_id, "status": "not_found", "error": "Task not found"}
+
+        ordered = [results[task_id] for task_id in task_ids]
+        completed = sum(item.get("status") in ("review", "completed") for item in ordered)
+        return {"requested": len(task_ids), "completed": completed,
+                "failed": len(task_ids) - completed, "results": ordered,
+                "agent_concurrency_limit": 4, "task_concurrency_limit": 2}
 
     def _offline_work(self, agent_id: str, goal: str, task: dict[str, Any]) -> str:
         agent = get_agent(agent_id)
