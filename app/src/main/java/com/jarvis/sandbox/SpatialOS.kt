@@ -61,7 +61,13 @@ private data class FloatingPanel(
  * not room-anchored AR or a headset environment.
  */
 @Composable
-fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String) -> Unit = {}, renderModule: @Composable (String) -> Unit = {}) {
+fun TouchSpatialWorkspace(
+    wallpaperMode: Boolean = false,
+    onOpenModule: (String) -> Unit = {},
+    renderModule: @Composable (String) -> Unit = {},
+    initialModule: String? = null,
+    onInitialModuleConsumed: () -> Unit = {}
+) {
     var nextId by remember { mutableIntStateOf(1) }
     var focused by remember { mutableIntStateOf(-1) }
     var panels by remember { mutableStateOf(emptyList<FloatingPanel>()) }
@@ -93,6 +99,13 @@ fun TouchSpatialWorkspace(wallpaperMode: Boolean = false, onOpenModule: (String)
 
     fun updatePanel(id: Int, transform: (FloatingPanel) -> FloatingPanel) {
         panels = panels.map { if (it.id == id) transform(it) else it }
+    }
+
+    LaunchedEffect(initialModule) {
+        if (initialModule != null) {
+            openModule(initialModule)
+            onInitialModuleConsumed()
+        }
     }
 
     Box(
