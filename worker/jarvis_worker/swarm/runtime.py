@@ -51,8 +51,8 @@ class SwarmRuntime:
                     with self._model_slots:
                         review = asyncio.run(self.model_review(goal, reports))
                     if isinstance(review, str) and review.strip():
-                        return ("Local model review:\\n" + review.strip()[:4000]
-                                + "\\n\\nVisual quality is not verified: no rendered scene or Blender telemetry was supplied.")
+                        return ("Local model review:\n" + review.strip()[:4000]
+                                + "\n\nVisual quality is not verified: no rendered scene or Blender telemetry was supplied.")
                 except Exception as exc:
                     fallback = self._offline_work(agent_id, goal, task)
                     return fallback + f" Local model review unavailable ({type(exc).__name__}); deterministic coordination was used."

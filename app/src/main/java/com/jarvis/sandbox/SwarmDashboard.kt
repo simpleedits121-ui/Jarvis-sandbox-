@@ -107,7 +107,9 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
                     if (subtasks != null) for (i in 0 until subtasks.length()) { val item = subtasks.optJSONObject(i) ?: continue; lines.add("${item.optString("agent_name")}: ${item.optString("status")}\n${item.optString("result")}") }
                     taskDetail = (lines.joinToString("\n\n") + "\n\nSupervisor: " + (json.optJSONObject("review")?.optString("note") ?: "Review pending")).take(12000)
                     selectedTaskId = task.id
-                    status = "Coordination run finished • review required"
+                    status = if (json.optBoolean("reasoning_available", false))
+                        "Local model review finished • visual inspection still pending"
+                    else "Offline coordination finished • configure a local model for reasoning"
                 }.onFailure { status = "Run failed: ${it.message}" }
                 busy = false
                 refresh()
@@ -137,7 +139,12 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
                     }
                     taskDetail = lines.joinToString("\n").take(12000)
                     selectedTaskId = queued.first().id
-                    status = "Batch finished • ${json.optInt("completed")}/${json.optInt("requested")} tasks reached review"
+                    val rows = json.optJSONArray("results")
+                    var modelReviewed = 0
+                    if (rows != null) for (i in 0 until rows.length()) {
+                        if (rows.optJSONObject(i)?.optBoolean("reasoning_available", false) == true) modelReviewed++
+                    }
+                    status = "Batch finished • ${json.optInt("completed")}/${json.optInt("requested")} reviewed • ${modelReviewed} local-model reviews"
                 }.onFailure { status = "Batch run failed: ${it.message}" }
                 busy = false
                 refresh()
@@ -150,7 +157,7 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.weight(1f)) {
                 Text("JARVIS SWARM", fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                Text("Offline agent coordination • local worker", color = Color(0xFF91A4BC), fontSize = 11.sp)
+                Text("Parallel local workers • optional local GGUF supervisor • no cloud fallback", color = Color(0xFF91A4BC), fontSize = 11.sp)
             }
             IconButton(onClick = { refresh() }, enabled = !busy) { Icon(Icons.Default.Refresh, "Refresh") }
         }

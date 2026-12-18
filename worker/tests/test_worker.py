@@ -135,6 +135,9 @@ def test_agent_secret_file_is_not_readable_through_workspace_tools():
 
 
 def test_swarm_api_coordinates_agents_offline():
+    from jarvis_worker.agent import save_config
+    from jarvis_worker.main import APP_ROOT
+    save_config(APP_ROOT, {"local_base_url": "http://127.0.0.1:8080/v1", "local_model": ""})
     created = client.post("/api/v1/swarm/tasks", json={"goal": "Design an anime character with a rig"})
     assert created.status_code == 200
     task = created.json()

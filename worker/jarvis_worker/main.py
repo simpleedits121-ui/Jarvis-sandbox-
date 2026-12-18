@@ -439,7 +439,9 @@ SWARM = SwarmRuntime(APP_ROOT, model_review=_swarm_local_model_review)
 @app.get("/api/v1/swarm/agents")
 def swarm_agents(authorization: str | None = Header(default=None)):
     auth(authorization)
-    return {"agents": SWARM.agents(), "mode": "offline_coordination"}
+    config = load_config(APP_ROOT)
+    mode = "local_model_supervised" if config.get("local_model") else "offline_coordination"
+    return {"agents": SWARM.agents(), "mode": mode}
 
 @app.post("/api/v1/swarm/tasks")
 def swarm_create_task(req: SwarmTaskRequest, authorization: str | None = Header(default=None)):
