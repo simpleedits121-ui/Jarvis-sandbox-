@@ -135,7 +135,7 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
                         val item = rows.optJSONObject(i) ?: continue
                         lines.add(item.optString("goal") + " • " + item.optString("status"))
                     }
-                    taskDetail = lines.joinToString("\\n").take(12000)
+                    taskDetail = lines.joinToString("\n").take(12000)
                     selectedTaskId = queued.first().id
                     status = "Batch finished • ${json.optInt("completed")}/${json.optInt("requested")} tasks reached review"
                 }.onFailure { status = "Batch run failed: ${it.message}" }
