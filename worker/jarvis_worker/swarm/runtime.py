@@ -140,7 +140,10 @@ class SwarmRuntime:
         self.store.save_task(task)
 
         from concurrent.futures import ThreadPoolExecutor, as_completed
-        worker_count = min(4, max(1, len(parallel_tasks)))
+        # Two specialist threads per task let two tasks progress together while
+        # respecting the shared four-agent budget. This avoids creating eight
+        # per-task threads only to leave half of them blocked on _agent_slots.
+        worker_count = min(2, max(1, len(parallel_tasks)))
         with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="jarvis-agent") as pool:
             futures = {
                 pool.submit(self._execute_agent_work, item["agent_id"], task["goal"], task): item
