@@ -119,3 +119,8 @@ The Agent Console can query the configured OpenAI-compatible local inference ser
 ## Hybrid local-model NanoSwarm supervisor
 
 When a local GGUF/OpenAI-compatible model is configured, NanoSwarm sends the completed specialist reports to it for a bounded supervisor review. Only one model inference is allowed at a time across the worker; specialist planning remains parallel and deterministic. If the model is not configured or is unreachable, the supervisor falls back to deterministic coordination. A text review does not count as visual verification: Blender/render telemetry is still required for that.
+
+
+## Room-anchored GLB in Immersive AR
+
+When a Spatial Forge GLB exists in the private workspace, Immersive AR loads it into the first tracked horizontal plane anchor using SceneView/Filament. The model node is editable with touch transforms and supports embedded animation playback. Without an exported GLB, the AR workspace remains available with its room-anchored JARVIS panels and hand-tracking controls.
