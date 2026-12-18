@@ -76,24 +76,36 @@ private val floatingPanelsSaver = androidx.compose.runtime.saveable.Saver<List<F
         }.toString()
     },
     restore = { raw ->
-        val array = JSONArray(raw)
-        buildList {
-            for (index in 0 until array.length()) {
-                val item = array.optJSONObject(index) ?: continue
-                add(FloatingPanel(
-                    id = item.optInt("id"),
-                    title = item.optString("title"),
-                    subtitle = item.optString("subtitle"),
-                    kind = item.optString("kind"),
-                    x = item.optDouble("x").toFloat(),
-                    y = item.optDouble("y").toFloat(),
-                    scale = item.optDouble("scale", 1.0).toFloat(),
-                    rotation = item.optDouble("rotation").toFloat(),
-                    minimized = item.optBoolean("minimized"),
-                    moduleName = item.optString("moduleName").takeIf { it.isNotBlank() }
-                ))
+        runCatching {
+            val array = JSONArray(raw)
+            buildList {
+                val seenIds = HashSet<Int>()
+                for (index in 0 until minOf(array.length(), 6)) {
+                    val item = array.optJSONObject(index) ?: continue
+                    val id = item.optInt("id")
+                    val x = item.optDouble("x").toFloat()
+                    val y = item.optDouble("y").toFloat()
+                    val scale = item.optDouble("scale", 1.0).toFloat()
+                    val rotation = item.optDouble("rotation").toFloat()
+                    if (id <= 0 || !seenIds.add(id) || !x.isFinite() || !y.isFinite() ||
+                        !scale.isFinite() || !rotation.isFinite()) continue
+                    val kind = item.optString("kind").take(40)
+                    if (kind.isBlank()) continue
+                    add(FloatingPanel(
+                        id = id,
+                        title = item.optString("title").take(100),
+                        subtitle = item.optString("subtitle").take(160),
+                        kind = kind,
+                        x = x.coerceIn(0f, 2000f),
+                        y = y.coerceIn(0f, 2000f),
+                        scale = scale.coerceIn(0.82f, 1.18f),
+                        rotation = rotation.coerceIn(-18f, 18f),
+                        minimized = item.optBoolean("minimized"),
+                        moduleName = item.optString("moduleName").take(120).takeIf { it.isNotBlank() }
+                    ))
+                }
             }
-        }
+        }.getOrDefault(emptyList())
     }
 )
 
