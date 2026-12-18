@@ -293,6 +293,10 @@ def test_swarm_batch_runs_tasks_concurrently_with_shared_agent_limit(tmp_path, m
     from jarvis_worker.swarm.runtime import SwarmRuntime
 
     runtime = SwarmRuntime(tmp_path)
+    monkeypatch.setattr(runtime, "_resource_snapshot", lambda: {
+        "cpu_count": 8, "available_memory_mb": 4096, "memory_pressure": False,
+        "max_agent_concurrency": 2, "max_task_concurrency": 2,
+    })
     tasks = [runtime.create_task(f"Build character variation {i}") for i in range(3)]
     active = 0
     maximum_active = 0
@@ -317,9 +321,9 @@ def test_swarm_batch_runs_tasks_concurrently_with_shared_agent_limit(tmp_path, m
     assert result["completed"] == 3
     assert result["failed"] == 0
     assert result["task_concurrency_limit"] == 2
-    assert result["agent_concurrency_limit"] == 4
+    assert result["agent_concurrency_limit"] == 2
     assert maximum_active > 1
-    assert maximum_active <= 4
+    assert maximum_active <= 2
     assert all(item["status"] == "review" for item in result["results"])
 
 
