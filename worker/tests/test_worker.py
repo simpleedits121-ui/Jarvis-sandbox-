@@ -569,6 +569,71 @@ def test_swarm_world_memory_api_shares_facts_between_agents():
 
 
 
+def test_swarm_world_memory_filters_by_task_entity_agent_kind_and_limit(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    runtime.record_world_fact("geometry", "observation", "Torso blockout", "task-a", "torso")
+    runtime.record_world_fact("design", "constraint", "Narrow silhouette", "task-a", "character")
+    runtime.record_world_fact("geometry", "artifact", "Mesh exported", "task-b", "torso")
+    runtime.record_world_fact("appearance", "progress", "Materials planned", "task-b", "surface")
+
+    assert [row["content"] for row in runtime.world_state(task_id="task-a")["facts"]] == [
+        "Torso blockout", "Narrow silhouette"
+    ]
+    assert [row["content"] for row in runtime.world_state(entity_id="torso")["facts"]] == [
+        "Torso blockout", "Mesh exported"
+    ]
+    assert [row["content"] for row in runtime.world_state(agent_id="geometry")["facts"]] == [
+        "Torso blockout", "Mesh exported"
+    ]
+    assert [row["content"] for row in runtime.world_state(kind="constraint")["facts"]] == [
+        "Narrow silhouette"
+    ]
+    limited = runtime.world_state(task_id="task-b", limit=1)
+    assert limited["total_facts"] == 2
+    assert len(limited["facts"]) == 1
+    assert limited["facts"][0]["content"] == "Materials planned"
+
+
+def test_swarm_world_memory_rejects_invalid_filters_and_limits(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    with pytest.raises(ValueError, match="between 1 and 200"):
+        runtime.world_state(limit=0)
+    with pytest.raises(ValueError, match="between 1 and 200"):
+        runtime.world_state(limit=201)
+    with pytest.raises(ValueError, match="Unsupported"):
+        runtime.world_state(kind="unknown")
+    with pytest.raises(ValueError, match="Invalid task_id"):
+        runtime.world_state(task_id=" ")
+
+
+def test_swarm_world_memory_api_supports_query_filters():
+    for agent, kind, content, task, entity in [
+        ("geometry", "observation", "API torso", "api-task-a", "torso"),
+        ("design", "constraint", "API silhouette", "api-task-a", "character"),
+        ("geometry", "artifact", "API export", "api-task-b", "torso"),
+    ]:
+        response = client.post("/api/v1/swarm/world/facts", json={
+            "agent_id": agent, "kind": kind, "content": content,
+            "task_id": task, "entity_id": entity,
+        })
+        assert response.status_code == 200
+
+    filtered = client.get("/api/v1/swarm/world", params={
+        "task_id": "api-task-a", "agent_id": "geometry", "limit": 1
+    })
+    assert filtered.status_code == 200
+    assert filtered.json()["total_facts"] == 1
+    assert [row["content"] for row in filtered.json()["facts"]] == ["API torso"]
+    invalid = client.get("/api/v1/swarm/world", params={"kind": "unknown"})
+    assert invalid.status_code == 400
+    invalid_limit = client.get("/api/v1/swarm/world", params={"limit": 201})
+    assert invalid_limit.status_code == 400
+
+
 def test_swarm_dependency_scheduler_hands_off_shared_world_facts(tmp_path, monkeypatch):
     from jarvis_worker.swarm.runtime import SwarmRuntime
 
