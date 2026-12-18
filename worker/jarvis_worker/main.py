@@ -414,6 +414,14 @@ class SwarmTaskRequest(BaseModel):
 class SwarmBatchRunRequest(BaseModel):
     task_ids: list[str] = Field(min_length=1, max_length=5)
 
+class SwarmWorldFactRequest(BaseModel):
+    agent_id: str = Field(min_length=3, max_length=32)
+    kind: str = Field(min_length=3, max_length=24)
+    content: str = Field(min_length=1, max_length=1000)
+    task_id: str | None = Field(default=None, max_length=64)
+    entity_id: str | None = Field(default=None, max_length=128)
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+
 async def _swarm_local_model_review(goal: str, reports: list[dict[str, str]]) -> str:
     config = load_config(APP_ROOT)
     base_url = config.get("local_base_url", "").strip()
@@ -486,6 +494,23 @@ def swarm_task_messages(task_id: str, authorization: str | None = Header(default
     if not SWARM.get_task(task_id):
         raise HTTPException(404, "Swarm task not found.")
     return {"messages": SWARM.messages(task_id)}
+
+@app.get("/api/v1/swarm/world")
+def swarm_world_state(authorization: str | None = Header(default=None)):
+    auth(authorization)
+    return SWARM.world_state()
+
+@app.post("/api/v1/swarm/world/facts")
+def swarm_record_world_fact(req: SwarmWorldFactRequest, authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        return SWARM.record_world_fact(
+            req.agent_id, req.kind, req.content, req.task_id, req.entity_id, req.confidence
+        )
+    except KeyError:
+        raise HTTPException(404, "Swarm agent not found.")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 @app.get("/api/v1/swarm/agents/{agent_id}/memory")
 def swarm_agent_memory(agent_id: str, authorization: str | None = Header(default=None)):
