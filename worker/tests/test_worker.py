@@ -1422,6 +1422,11 @@ def test_swarm_region_progress_tracks_owner_state_and_rejects_invalid_transition
         "geometry", "progress-region", lease_id, "building", 35, "Blockout started"
     )
     assert building["region"]["progress"] == 35
+    regression = runtime.update_region_progress(
+        "geometry", "progress-region", lease_id, "building", 30
+    )
+    assert regression["updated"] is False
+    assert regression["reason"] == "progress_cannot_decrease"
     assert runtime.update_region_progress(
         "geometry", "progress-region", lease_id, "ready", 100
     )["updated"] is True
