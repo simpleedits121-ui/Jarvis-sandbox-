@@ -118,6 +118,69 @@ class SwarmStore:
             self._write(path, current)
             return fact
 
+    def acquire_entity_lease(self, entity_id: str, agent_id: str, task_id: str | None,
+                             ttl_seconds: int, now: int) -> dict[str, Any]:
+        """Atomically claim an entity, pruning expired claims before arbitration."""
+        with self._lock:
+            path = self.root / "leases.json"
+            current = self._read(path) or {"leases": []}
+            leases = current.get("leases", [])
+            if not isinstance(leases, list):
+                leases = []
+            leases = [row for row in leases if isinstance(row, dict)
+                      and isinstance(row.get("expires_at"), int) and row["expires_at"] > now]
+            active = next((row for row in leases if row.get("entity_id") == entity_id), None)
+            if active is not None:
+                if active.get("agent_id") == agent_id and active.get("task_id") == task_id:
+                    active["expires_at"] = now + ttl_seconds
+                    current["leases"] = leases
+                    self._write(path, current)
+                    return {"acquired": True, "lease": active}
+                current["leases"] = leases
+                self._write(path, current)
+                return {"acquired": False, "lease": active}
+            lease = {"lease_id": str(uuid.uuid4()), "entity_id": entity_id,
+                     "agent_id": agent_id, "task_id": task_id,
+                     "created_at": now, "expires_at": now + ttl_seconds}
+            leases.append(lease)
+            current["leases"] = leases[-200:]
+            self._write(path, current)
+            return {"acquired": True, "lease": lease}
+
+    def release_entity_lease(self, entity_id: str, agent_id: str,
+                             lease_id: str, now: int) -> bool:
+        with self._lock:
+            path = self.root / "leases.json"
+            current = self._read(path) or {"leases": []}
+            leases = current.get("leases", [])
+            if not isinstance(leases, list):
+                leases = []
+            kept = [row for row in leases if isinstance(row, dict)
+                    and isinstance(row.get("expires_at"), int) and row["expires_at"] > now]
+            match = next((row for row in kept if row.get("entity_id") == entity_id
+                          and row.get("agent_id") == agent_id and row.get("lease_id") == lease_id), None)
+            if match is None:
+                current["leases"] = kept
+                self._write(path, current)
+                return False
+            current["leases"] = [row for row in kept if row is not match]
+            self._write(path, current)
+            return True
+
+    def list_entity_leases(self, now: int) -> list[dict[str, Any]]:
+        with self._lock:
+            path = self.root / "leases.json"
+            current = self._read(path) or {"leases": []}
+            leases = current.get("leases", [])
+            if not isinstance(leases, list):
+                leases = []
+            active = [row for row in leases if isinstance(row, dict)
+                      and isinstance(row.get("expires_at"), int) and row["expires_at"] > now]
+            if len(active) != len(leases):
+                current["leases"] = active
+                self._write(path, current)
+            return active
+
     def add_message(self, task_id: str, sender: str, recipient: str, content: str) -> dict[str, Any]:
         if Path(task_id).name != task_id:
             raise ValueError("Invalid task id")
