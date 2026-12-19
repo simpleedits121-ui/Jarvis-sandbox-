@@ -661,6 +661,7 @@ class SwarmRuntime:
             task_id = claim.get("task_id")
             if task_id is not None and (not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 64):
                 raise ValueError("Invalid task id")
+            task_id = task_id.strip() if task_id is not None else None
             ttl_seconds = claim.get("ttl_seconds", 30)
             if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) or not 5 <= ttl_seconds <= 300:
                 raise ValueError("Lease duration must be between 5 and 300 seconds")
