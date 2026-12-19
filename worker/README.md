@@ -103,3 +103,6 @@ Example bounds: `{"min":[0,0,0],"max":[16,32,16]}`. This is a coordination API; 
 - `POST /api/v1/swarm/boundaries/{boundary_id}/acknowledge` accepts `agent_id`, `decision` (`accepted` or `rejected`), and optional `note`. Only the designated recipient can decide, and a decision is immutable.
 
 Boundary publication is tied to a live producer region lease, preventing an agent from publishing a handoff after losing ownership. This records and validates handoff metadata; it does not yet weld meshes or modify geometry automatically.
+
+
+- `POST /api/v1/swarm/regions/batch` atomically acquires 1–64 region claims. Each claim includes `agent_id`, `region_id`, `bounds`, optional `task_id`, and optional `ttl_seconds`. The operation either grants every claim or grants none; overlapping cells or an existing reservation reject the whole batch. Repeating an identical owner/task/region/bounds claim renews its lease.
