@@ -441,6 +441,15 @@ class SwarmRegionLeaseReleaseRequest(BaseModel):
 
 
 
+
+class SwarmRegionProgressRequest(BaseModel):
+    agent_id: str = Field(min_length=3, max_length=32)
+    region_id: str = Field(min_length=1, max_length=128)
+    lease_id: str = Field(min_length=1, max_length=64)
+    status: str
+    progress: int = Field(ge=0, le=100)
+    note: str | None = Field(default=None, max_length=500)
+
 class SwarmRegionBatchRequest(BaseModel):
     claims: list[dict[str, Any]] = Field(min_length=1, max_length=64)
 
@@ -665,6 +674,31 @@ def swarm_release_region_lease(req: SwarmRegionLeaseReleaseRequest,
 
 
 
+
+
+@app.get("/api/v1/swarm/regions/work")
+def swarm_list_region_work(status: str | None = None, agent_id: str | None = None,
+                           authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        return {"regions": SWARM.list_region_work(status, agent_id)}
+    except KeyError:
+        raise HTTPException(404, "Swarm agent not found.")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+@app.post("/api/v1/swarm/regions/work")
+def swarm_update_region_work(req: SwarmRegionProgressRequest,
+                             authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        return SWARM.update_region_progress(
+            req.agent_id, req.region_id, req.lease_id, req.status, req.progress, req.note
+        )
+    except KeyError:
+        raise HTTPException(404, "Swarm agent not found.")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 @app.post("/api/v1/swarm/regions/batch")
 def swarm_acquire_region_batch(req: SwarmRegionBatchRequest,
