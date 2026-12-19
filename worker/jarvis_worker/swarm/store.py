@@ -317,6 +317,31 @@ class SwarmStore:
                           and row["expires_at"] > now), None)
             if owner is None:
                 return {"published": False, "reason": "active_region_lease_required"}
+            axis_index = {"x": 0, "y": 1, "z": 2}[boundary["axis"]]
+            other_axes = [index for index in range(3) if index != axis_index]
+            producer_face = owner["bounds"][boundary["side"]][axis_index]
+            if boundary["coordinate"] != producer_face:
+                return {"published": False, "reason": "boundary_not_on_producer_face"}
+            recipient_side = "min" if boundary["side"] == "max" else "max"
+            neighbor = next((row for row in claims if isinstance(row, dict)
+                             and row.get("agent_id") == boundary["recipient_agent_id"]
+                             and isinstance(row.get("expires_at"), int)
+                             and row["expires_at"] > now
+                             and row.get("bounds", {}).get(recipient_side, [None] * 3)[axis_index]
+                                 == boundary["coordinate"]
+                             and all(
+                                 max(owner["bounds"]["min"][axis], row["bounds"]["min"][axis])
+                                 < min(owner["bounds"]["max"][axis], row["bounds"]["max"][axis])
+                                 for axis in other_axes
+                             )), None)
+            if neighbor is None:
+                return {"published": False, "reason": "adjacent_recipient_region_lease_required"}
+            for span_index, axis in enumerate(other_axes):
+                low, high = boundary["span"][span_index]
+                shared_low = max(owner["bounds"]["min"][axis], neighbor["bounds"]["min"][axis])
+                shared_high = min(owner["bounds"]["max"][axis], neighbor["bounds"]["max"][axis])
+                if low < shared_low or high > shared_high:
+                    return {"published": False, "reason": "boundary_span_outside_shared_face"}
             path = self.root / "boundaries.json"
             current = self._read(path) or {"boundaries": []}
             rows = current.get("boundaries", [])
