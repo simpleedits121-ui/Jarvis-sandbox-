@@ -1078,3 +1078,109 @@ def test_swarm_region_lease_api_validates_bounds_and_lists_claims():
     })
     assert released.status_code == 200 and released.json()["released"] is True
 
+
+
+def test_swarm_boundary_handoff_requires_live_region_owner_and_recipient_ack(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    bounds = {"min": [0, 0, 0], "max": [10, 10, 10]}
+    lease = runtime.acquire_region_lease("geometry", "region-west", bounds, "task-1", 30)
+    published = runtime.publish_boundary(
+        "geometry", "appearance", "region-west", lease["lease"]["lease_id"],
+        "edge-west-east", "x", "max", 10.0, [[0.0, 10.0], [0.0, 10.0]],
+        {"material": "surface", "vertex_count": 24}, "task-1"
+    )
+    assert published["published"] is True
+    boundary = published["boundary"]
+    assert boundary["status"] == "pending"
+
+    wrong_agent = runtime.acknowledge_boundary(
+        boundary["boundary_id"], "rigging", "accepted"
+    )
+    assert wrong_agent["acknowledged"] is False
+    assert wrong_agent["reason"] == "not_the_recipient"
+
+    accepted = runtime.acknowledge_boundary(
+        boundary["boundary_id"], "appearance", "accepted", "Surface edge aligned"
+    )
+    assert accepted["acknowledged"] is True
+    assert accepted["boundary"]["status"] == "accepted"
+    assert runtime.acknowledge_boundary(
+        boundary["boundary_id"], "appearance", "rejected"
+    )["reason"] == "already_decided"
+
+    restarted = SwarmRuntime(tmp_path)
+    rows = restarted.list_boundaries("appearance", "accepted")
+    assert len(rows) == 1
+    assert rows[0]["acknowledgement_note"] == "Surface edge aligned"
+
+
+def test_swarm_boundary_publish_rejects_expired_or_foreign_lease(tmp_path, monkeypatch):
+    import jarvis_worker.swarm.runtime as runtime_module
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    clock = {"now": 500}
+    monkeypatch.setattr(runtime_module.time, "time", lambda: clock["now"])
+    lease = runtime.acquire_region_lease(
+        "geometry", "region-a",
+        {"min": [0, 0, 0], "max": [5, 5, 5]}, "task-a", 5
+    )
+    foreign = runtime.publish_boundary(
+        "appearance", "rigging", "region-a", lease["lease"]["lease_id"],
+        "boundary-foreign", "z", "max", 5, [[0, 5], [0, 5]], {}
+    )
+    assert foreign["published"] is False
+    assert foreign["reason"] == "active_region_lease_required"
+    clock["now"] = 506
+    expired = runtime.publish_boundary(
+        "geometry", "appearance", "region-a", lease["lease"]["lease_id"],
+        "boundary-expired", "z", "max", 5, [[0, 5], [0, 5]], {}
+    )
+    assert expired["published"] is False
+    assert expired["reason"] == "active_region_lease_required"
+
+
+def test_swarm_boundary_api_publishes_lists_and_acknowledges():
+    lease_response = client.post("/api/v1/swarm/regions", json={
+        "agent_id": "geometry", "region_id": "api-region",
+        "bounds": {"min": [0, 0, 0], "max": [8, 8, 8]},
+        "task_id": "api-task", "ttl_seconds": 30
+    })
+    assert lease_response.status_code == 200
+    lease_id = lease_response.json()["lease"]["lease_id"]
+    response = client.post("/api/v1/swarm/boundaries", json={
+        "agent_id": "geometry", "recipient_agent_id": "appearance",
+        "region_id": "api-region", "lease_id": lease_id,
+        "boundary_id": "api-boundary", "axis": "x", "side": "max",
+        "coordinate": 8, "span": [[0, 8], [0, 8]],
+        "data": {"edge_hash": "abc123"}, "task_id": "api-task"
+    })
+    assert response.status_code == 200
+    assert response.json()["published"] is True
+    listed = client.get("/api/v1/swarm/boundaries", params={
+        "agent_id": "appearance", "status": "pending"
+    })
+    assert listed.status_code == 200
+    assert len(listed.json()["boundaries"]) == 1
+    ack = client.post("/api/v1/swarm/boundaries/api-boundary/acknowledge", json={
+        "agent_id": "appearance", "decision": "accepted", "note": "Matched"
+    })
+    assert ack.status_code == 200
+    assert ack.json()["boundary"]["status"] == "accepted"
+
+
+def test_swarm_boundary_api_rejects_invalid_geometry_and_decisions():
+    invalid = client.post("/api/v1/swarm/boundaries", json={
+        "agent_id": "geometry", "recipient_agent_id": "appearance",
+        "region_id": "region", "lease_id": "missing", "boundary_id": "bad",
+        "axis": "q", "side": "max", "coordinate": 1,
+        "span": [[0, 1], [0, 1]], "data": {}
+    })
+    assert invalid.status_code == 400
+    invalid_ack = client.post("/api/v1/swarm/boundaries/nope/acknowledge", json={
+        "agent_id": "appearance", "decision": "maybe"
+    })
+    assert invalid_ack.status_code == 400
+
