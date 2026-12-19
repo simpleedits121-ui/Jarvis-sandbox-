@@ -440,6 +440,10 @@ class SwarmRegionLeaseReleaseRequest(BaseModel):
 
 
 
+
+class SwarmRegionBatchRequest(BaseModel):
+    claims: list[dict[str, Any]] = Field(min_length=1, max_length=64)
+
 class SwarmRegionPartitionRequest(BaseModel):
     region_id: str = Field(min_length=1, max_length=96)
     bounds: dict[str, Any]
@@ -660,6 +664,18 @@ def swarm_release_region_lease(req: SwarmRegionLeaseReleaseRequest,
         raise HTTPException(400, str(exc))
 
 
+
+
+@app.post("/api/v1/swarm/regions/batch")
+def swarm_acquire_region_batch(req: SwarmRegionBatchRequest,
+                               authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        return SWARM.acquire_region_batch(req.claims)
+    except KeyError:
+        raise HTTPException(404, "Swarm agent not found.")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 @app.post("/api/v1/swarm/regions/partition")
 def swarm_partition_regions(req: SwarmRegionPartitionRequest,
