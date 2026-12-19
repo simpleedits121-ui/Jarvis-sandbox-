@@ -577,6 +577,32 @@ class SwarmRuntime:
         }
         return self.store.add_world_fact(fact)
 
+    def acquire_entity_lease(self, agent_id: str, entity_id: str,
+                             task_id: str | None = None, ttl_seconds: int = 30) -> dict[str, Any]:
+        if not get_agent(agent_id):
+            raise KeyError("Agent not found")
+        if not isinstance(entity_id, str) or not entity_id.strip() or len(entity_id) > 128:
+            raise ValueError("Entity id must contain 1 to 128 characters")
+        if task_id is not None and (not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 64):
+            raise ValueError("Invalid task id")
+        if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) or not 5 <= ttl_seconds <= 300:
+            raise ValueError("Lease duration must be between 5 and 300 seconds")
+        return self.store.acquire_entity_lease(entity_id.strip(), agent_id, task_id,
+                                               ttl_seconds, int(time.time()))
+
+    def release_entity_lease(self, agent_id: str, entity_id: str, lease_id: str) -> dict[str, Any]:
+        if not get_agent(agent_id):
+            raise KeyError("Agent not found")
+        if not isinstance(entity_id, str) or not entity_id.strip() or len(entity_id) > 128:
+            raise ValueError("Invalid entity id")
+        if not isinstance(lease_id, str) or not lease_id.strip() or len(lease_id) > 64:
+            raise ValueError("Invalid lease id")
+        released = self.store.release_entity_lease(entity_id.strip(), agent_id, lease_id, int(time.time()))
+        return {"released": released, "entity_id": entity_id.strip()}
+
+    def entity_leases(self) -> list[dict[str, Any]]:
+        return self.store.list_entity_leases(int(time.time()))
+
     def memory(self, agent_id: str) -> dict[str, Any]:
         if not get_agent(agent_id):
             raise KeyError("Agent not found")
