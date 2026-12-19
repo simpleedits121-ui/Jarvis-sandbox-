@@ -226,6 +226,51 @@ class SwarmStore:
             self._write(path, current)
             return {"acquired": True, "lease": lease}
 
+
+    def acquire_region_batch(self, claims: list[dict[str, Any]], now: int) -> dict[str, Any]:
+        """Atomically reserve a set of regions or leave the active ledger unchanged."""
+        with self._lock:
+            path = self.root / "regions.json"
+            current = self._read(path) or {"leases": []}
+            active = [row for row in current.get("leases", [])
+                      if isinstance(row, dict) and isinstance(row.get("expires_at"), int)
+                      and row["expires_at"] > now]
+            for index, claim in enumerate(claims):
+                for other in claims[index + 1:]:
+                    if self._regions_overlap(claim["bounds"], other["bounds"]):
+                        return {"acquired": False, "reason": "batch_regions_overlap",
+                                "region_id": other["region_id"]}
+            for claim in claims:
+                conflict = next((row for row in active
+                                 if self._regions_overlap(row["bounds"], claim["bounds"])
+                                 and not (row.get("region_id") == claim["region_id"]
+                                          and row.get("agent_id") == claim["agent_id"]
+                                          and row.get("task_id") == claim["task_id"])), None)
+                if conflict is not None:
+                    return {"acquired": False, "reason": "region_already_reserved",
+                            "conflict": conflict}
+            result = []
+            for claim in claims:
+                existing = next((row for row in active
+                                 if row.get("region_id") == claim["region_id"]
+                                 and row.get("agent_id") == claim["agent_id"]
+                                 and row.get("task_id") == claim["task_id"]), None)
+                if existing is not None:
+                    existing["expires_at"] = now + claim["ttl_seconds"]
+                    result.append(existing)
+                else:
+                    lease = {
+                        "lease_id": str(uuid.uuid4()), "region_id": claim["region_id"],
+                        "bounds": claim["bounds"], "agent_id": claim["agent_id"],
+                        "task_id": claim["task_id"], "created_at": now,
+                        "expires_at": now + claim["ttl_seconds"],
+                    }
+                    active.append(lease)
+                    result.append(lease)
+            current["leases"] = active[-200:]
+            self._write(path, current)
+            return {"acquired": True, "leases": result}
+
     def release_region_lease(self, region_id: str, agent_id: str,
                              lease_id: str, now: int) -> bool:
         with self._lock:
