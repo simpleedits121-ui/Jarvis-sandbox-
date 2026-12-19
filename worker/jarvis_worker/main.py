@@ -438,6 +438,25 @@ class SwarmRegionLeaseReleaseRequest(BaseModel):
     region_id: str = Field(min_length=1, max_length=128)
     lease_id: str = Field(min_length=1, max_length=64)
 
+
+class SwarmBoundaryPublishRequest(BaseModel):
+    agent_id: str = Field(min_length=3, max_length=32)
+    recipient_agent_id: str = Field(min_length=3, max_length=32)
+    region_id: str = Field(min_length=1, max_length=128)
+    lease_id: str = Field(min_length=1, max_length=64)
+    boundary_id: str = Field(min_length=1, max_length=128)
+    axis: str
+    side: str
+    coordinate: float
+    span: list[list[float]]
+    data: dict[str, Any] = Field(default_factory=dict)
+    task_id: str | None = Field(default=None, max_length=64)
+
+class SwarmBoundaryAckRequest(BaseModel):
+    agent_id: str = Field(min_length=3, max_length=32)
+    decision: str
+    note: str | None = Field(default=None, max_length=500)
+
 class SwarmWorldFactRequest(BaseModel):
     agent_id: str = Field(min_length=3, max_length=32)
     kind: str = Field(min_length=3, max_length=24)
@@ -629,6 +648,47 @@ def swarm_release_region_lease(req: SwarmRegionLeaseReleaseRequest,
     auth(authorization)
     try:
         return SWARM.release_region_lease(req.agent_id, req.region_id, req.lease_id)
+    except KeyError:
+        raise HTTPException(404, "Swarm agent not found.")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/v1/swarm/boundaries")
+def swarm_list_boundaries(agent_id: str | None = None, status: str | None = None,
+                          authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        return {"boundaries": SWARM.list_boundaries(agent_id, status)}
+    except KeyError:
+        raise HTTPException(404, "Swarm agent not found.")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+@app.post("/api/v1/swarm/boundaries")
+def swarm_publish_boundary(req: SwarmBoundaryPublishRequest,
+                           authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        return SWARM.publish_boundary(
+            req.agent_id, req.recipient_agent_id, req.region_id, req.lease_id,
+            req.boundary_id, req.axis, req.side, req.coordinate, req.span,
+            req.data, req.task_id
+        )
+    except KeyError:
+        raise HTTPException(404, "Swarm agent not found.")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+@app.post("/api/v1/swarm/boundaries/{boundary_id}/acknowledge")
+def swarm_acknowledge_boundary(boundary_id: str, req: SwarmBoundaryAckRequest,
+                               authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        result = SWARM.acknowledge_boundary(boundary_id, req.agent_id, req.decision, req.note)
+        if not result.get("found"):
+            raise HTTPException(404, "Boundary handoff not found.")
+        return result
     except KeyError:
         raise HTTPException(404, "Swarm agent not found.")
     except ValueError as exc:
