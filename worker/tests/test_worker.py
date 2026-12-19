@@ -1353,3 +1353,26 @@ def test_swarm_boundary_handoff_requires_face_adjacent_recipient_and_valid_span(
     )
     assert good["published"] is True
 
+
+
+def test_swarm_concurrent_region_batches_have_single_atomic_winner(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    def batch(prefix, first_agent, second_agent):
+        return runtime.acquire_region_batch([
+            {"agent_id": first_agent, "region_id": f"{prefix}/0", "task_id": prefix,
+             "bounds": {"min": [700000, 0, 0], "max": [700005, 5, 5]}},
+            {"agent_id": second_agent, "region_id": f"{prefix}/1", "task_id": prefix,
+             "bounds": {"min": [700005, 0, 0], "max": [700010, 5, 5]}},
+        ])
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(
+            lambda args: batch(*args),
+            [("race-a", "geometry", "appearance"),
+             ("race-b", "rigging", "quality")]
+        ))
+    assert sum(bool(result["acquired"]) for result in results) == 1
+    assert len(runtime.region_leases()) == 2
+
