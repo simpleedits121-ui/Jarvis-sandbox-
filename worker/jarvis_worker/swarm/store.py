@@ -242,10 +242,12 @@ class SwarmStore:
                                 "region_id": other["region_id"]}
             for claim in claims:
                 conflict = next((row for row in active
-                                 if self._regions_overlap(row["bounds"], claim["bounds"])
+                                 if (row.get("region_id") == claim["region_id"]
+                                     or self._regions_overlap(row["bounds"], claim["bounds"]))
                                  and not (row.get("region_id") == claim["region_id"]
                                           and row.get("agent_id") == claim["agent_id"]
-                                          and row.get("task_id") == claim["task_id"])), None)
+                                          and row.get("task_id") == claim["task_id"]
+                                          and row.get("bounds") == claim["bounds"])), None)
                 if conflict is not None:
                     return {"acquired": False, "reason": "region_already_reserved",
                             "conflict": conflict}
