@@ -655,6 +655,47 @@ class SwarmRuntime:
         return self.store.list_region_leases(int(time.time()))
 
 
+
+    def partition_region(self, region_id: str, bounds: dict[str, Any],
+                         divisions: list[int]) -> dict[str, Any]:
+        """Deterministically split a world AABB into non-overlapping half-open cells."""
+        if not isinstance(region_id, str) or not region_id.strip() or len(region_id) > 96:
+            raise ValueError("Region id must contain 1 to 96 characters")
+        normalized = self._validate_region_bounds(bounds)
+        if not isinstance(divisions, list) or len(divisions) != 3 or any(
+            isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 16
+            for v in divisions
+        ):
+            raise ValueError("Divisions must contain three integers between 1 and 16")
+        total = divisions[0] * divisions[1] * divisions[2]
+        if total > 512:
+            raise ValueError("A partition may contain at most 512 regions")
+        steps = [
+            (normalized["max"][axis] - normalized["min"][axis]) / divisions[axis]
+            for axis in range(3)
+        ]
+        cells = []
+        for ix in range(divisions[0]):
+            for iy in range(divisions[1]):
+                for iz in range(divisions[2]):
+                    indices = [ix, iy, iz]
+                    cell_min = [
+                        normalized["min"][axis] + indices[axis] * steps[axis]
+                        for axis in range(3)
+                    ]
+                    cell_max = [
+                        normalized["max"][axis] if indices[axis] == divisions[axis] - 1
+                        else normalized["min"][axis] + (indices[axis] + 1) * steps[axis]
+                        for axis in range(3)
+                    ]
+                    cells.append({
+                        "region_id": f"{region_id.strip()}/{ix}/{iy}/{iz}",
+                        "grid_index": indices,
+                        "bounds": {"min": cell_min, "max": cell_max},
+                    })
+        return {"region_id": region_id.strip(), "divisions": divisions,
+                "region_count": total, "regions": cells}
+
     def publish_boundary(self, agent_id: str, recipient_agent_id: str,
                          region_id: str, lease_id: str, boundary_id: str,
                          axis: str, side: str, coordinate: float,
