@@ -1376,3 +1376,31 @@ def test_swarm_concurrent_region_batches_have_single_atomic_winner(tmp_path):
     assert sum(bool(result["acquired"]) for result in results) == 1
     assert len(runtime.region_leases()) == 2
 
+
+
+def test_swarm_region_batch_normalizes_identifiers_before_renewal_and_duplicate_checks(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    bounds = {"min": [800000, 0, 0], "max": [800005, 5, 5]}
+    first = runtime.acquire_region_batch([{
+        "agent_id": "geometry", "region_id": "  normalized-region  ",
+        "task_id": "  normalized-task  ", "bounds": bounds
+    }])
+    assert first["acquired"] is True
+    lease = first["leases"][0]
+    assert lease["region_id"] == "normalized-region"
+    assert lease["task_id"] == "normalized-task"
+    renewed = runtime.acquire_region_batch([{
+        "agent_id": "geometry", "region_id": "normalized-region",
+        "task_id": "normalized-task", "bounds": bounds
+    }])
+    assert renewed["leases"][0]["lease_id"] == lease["lease_id"]
+    with pytest.raises(ValueError, match="Duplicate region ids"):
+        runtime.acquire_region_batch([
+            {"agent_id": "geometry", "region_id": "same", "bounds": {
+                "min": [900000, 0, 0], "max": [900005, 5, 5]}},
+            {"agent_id": "appearance", "region_id": " same ", "bounds": {
+                "min": [900005, 0, 0], "max": [900010, 5, 5]}},
+        ])
+
