@@ -304,6 +304,72 @@ class SwarmStore:
             return active
 
 
+
+    def update_region_progress(self, region_id: str, agent_id: str, lease_id: str,
+                               status: str, progress: int, note: str | None,
+                               now: int) -> dict[str, Any]:
+        """Persist owner-reported work state only while its region lease is active."""
+        with self._lock:
+            regions = self._read(self.root / "regions.json") or {"leases": []}
+            claims = regions.get("leases", [])
+            owner = next((row for row in claims if isinstance(row, dict)
+                          and row.get("region_id") == region_id
+                          and row.get("agent_id") == agent_id
+                          and row.get("lease_id") == lease_id
+                          and isinstance(row.get("expires_at"), int)
+                          and row["expires_at"] > now), None)
+            if owner is None:
+                return {"updated": False, "reason": "active_region_lease_required"}
+            path = self.root / "region-work.json"
+            current = self._read(path) or {"regions": {}}
+            rows = current.get("regions", {})
+            if not isinstance(rows, dict):
+                rows = {}
+            previous = rows.get(region_id)
+            if not isinstance(previous, dict) or previous.get("lease_id") != lease_id:
+                previous = None
+            allowed = {
+                None: {"claimed", "building"},
+                "claimed": {"claimed", "building", "blocked"},
+                "building": {"building", "blocked", "ready"},
+                "blocked": {"blocked", "building"},
+                "ready": {"ready", "complete", "building"},
+                "complete": {"complete"},
+            }
+            previous_status = previous.get("status") if previous else None
+            if status not in allowed.get(previous_status, set()):
+                return {"updated": False, "reason": "invalid_status_transition",
+                        "current_status": previous_status}
+            if status == "claimed" and progress != 0:
+                return {"updated": False, "reason": "claimed_progress_must_be_zero"}
+            if status == "ready" and progress != 100:
+                return {"updated": False, "reason": "ready_requires_100_percent"}
+            if status == "complete" and progress != 100:
+                return {"updated": False, "reason": "complete_requires_100_percent"}
+            row = {
+                "region_id": region_id, "agent_id": agent_id, "lease_id": lease_id,
+                "task_id": owner.get("task_id"), "status": status, "progress": progress,
+                "note": note, "updated_at": now,
+                "history": (previous.get("history", []) if previous else [])[-49:],
+            }
+            row["history"].append({"status": status, "progress": progress,
+                                   "note": note, "at": now})
+            rows[region_id] = row
+            current["regions"] = rows
+            self._write(path, current)
+            return {"updated": True, "region": row}
+
+    def list_region_work(self, status: str | None = None,
+                         agent_id: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            current = self._read(self.root / "region-work.json") or {"regions": {}}
+            rows = current.get("regions", {})
+            if not isinstance(rows, dict):
+                return []
+            return [row for row in rows.values() if isinstance(row, dict)
+                    and (status is None or row.get("status") == status)
+                    and (agent_id is None or row.get("agent_id") == agent_id)]
+
     def publish_boundary(self, boundary: dict[str, Any], now: int) -> dict[str, Any]:
         """Publish a versioned boundary artifact only while its producer owns a live region."""
         with self._lock:
