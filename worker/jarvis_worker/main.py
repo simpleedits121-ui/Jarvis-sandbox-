@@ -439,6 +439,12 @@ class SwarmRegionLeaseReleaseRequest(BaseModel):
     lease_id: str = Field(min_length=1, max_length=64)
 
 
+
+class SwarmRegionPartitionRequest(BaseModel):
+    region_id: str = Field(min_length=1, max_length=96)
+    bounds: dict[str, Any]
+    divisions: list[int]
+
 class SwarmBoundaryPublishRequest(BaseModel):
     agent_id: str = Field(min_length=3, max_length=32)
     recipient_agent_id: str = Field(min_length=3, max_length=32)
@@ -653,6 +659,16 @@ def swarm_release_region_lease(req: SwarmRegionLeaseReleaseRequest,
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 
+
+
+@app.post("/api/v1/swarm/regions/partition")
+def swarm_partition_regions(req: SwarmRegionPartitionRequest,
+                            authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        return SWARM.partition_region(req.region_id, req.bounds, req.divisions)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 @app.get("/api/v1/swarm/boundaries")
 def swarm_list_boundaries(agent_id: str | None = None, status: str | None = None,
