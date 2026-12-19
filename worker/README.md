@@ -108,3 +108,11 @@ Boundary publication is tied to a live producer region lease, preventing an agen
 - `POST /api/v1/swarm/regions/batch` atomically acquires 1–64 region claims. Each claim includes `agent_id`, `region_id`, `bounds`, optional `task_id`, and optional `ttl_seconds`. The operation either grants every claim or grants none; overlapping cells or an existing reservation reject the whole batch. Repeating an identical owner/task/region/bounds claim renews its lease.
 
 Boundary handoffs are geometrically checked: the producer boundary must lie exactly on the producer region face, the recipient must hold a live reservation for a face-adjacent region, and the declared two-dimensional span must fit inside the shared face. Merely naming another agent is not sufficient.
+
+
+### Region execution progress
+
+- `POST /api/v1/swarm/regions/work` records owner-reported progress for an active region lease. Supported states are `claimed`, `building`, `blocked`, `ready`, and `complete`; `ready` and `complete` require 100% progress. State transitions are checked and each region keeps a bounded history.
+- `GET /api/v1/swarm/regions/work?agent_id=...&status=...` filters the persisted work ledger. A new lease on a reclaimed region starts a fresh progress record rather than inheriting the previous owner's checkpoint.
+
+This ledger tracks coordination and reported progress; it does not independently verify generated geometry or claim that a physical construction step occurred.
