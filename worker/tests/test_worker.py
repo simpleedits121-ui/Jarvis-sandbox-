@@ -1404,3 +1404,97 @@ def test_swarm_region_batch_normalizes_identifiers_before_renewal_and_duplicate_
                 "min": [900005, 0, 0], "max": [900010, 5, 5]}},
         ])
 
+
+
+def test_swarm_region_progress_tracks_owner_state_and_rejects_invalid_transitions(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    lease = runtime.acquire_region_lease(
+        "geometry", "progress-region",
+        {"min": [1000000, 0, 0], "max": [1000010, 10, 10]}, "task", 30
+    )
+    lease_id = lease["lease"]["lease_id"]
+    assert runtime.update_region_progress(
+        "geometry", "progress-region", lease_id, "claimed", 0
+    )["updated"] is True
+    building = runtime.update_region_progress(
+        "geometry", "progress-region", lease_id, "building", 35, "Blockout started"
+    )
+    assert building["region"]["progress"] == 35
+    assert runtime.update_region_progress(
+        "geometry", "progress-region", lease_id, "ready", 100
+    )["updated"] is True
+    assert runtime.update_region_progress(
+        "geometry", "progress-region", lease_id, "complete", 100
+    )["updated"] is True
+    invalid = runtime.update_region_progress(
+        "geometry", "progress-region", lease_id, "building", 80
+    )
+    assert invalid["updated"] is False
+    assert invalid["reason"] == "invalid_status_transition"
+    foreign = runtime.update_region_progress(
+        "appearance", "progress-region", lease_id, "building", 50
+    )
+    assert foreign["updated"] is False
+    assert foreign["reason"] == "active_region_lease_required"
+    rows = runtime.list_region_work(status="complete", agent_id="geometry")
+    assert len(rows) == 1 and len(rows[0]["history"]) == 4
+
+
+def test_swarm_region_progress_recovers_after_reclaim_without_inheriting_old_lease(tmp_path):
+    import jarvis_worker.swarm.runtime as runtime_module
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    clock = {"now": 100}
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(runtime_module.time, "time", lambda: clock["now"])
+    try:
+        first = runtime.acquire_region_lease(
+            "geometry", "reclaim-region",
+            {"min": [1100000, 0, 0], "max": [1100010, 10, 10]}, "task-a", 5
+        )
+        first_id = first["lease"]["lease_id"]
+        runtime.update_region_progress("geometry", "reclaim-region", first_id, "building", 45)
+        clock["now"] = 106
+        second = runtime.acquire_region_lease(
+            "appearance", "reclaim-region",
+            {"min": [1100000, 0, 0], "max": [1100010, 10, 10]}, "task-b", 30
+        )
+        second_id = second["lease"]["lease_id"]
+        update = runtime.update_region_progress(
+            "appearance", "reclaim-region", second_id, "claimed", 0
+        )
+        assert update["updated"] is True
+        assert update["region"]["progress"] == 0
+        assert update["region"]["lease_id"] == second_id
+    finally:
+        monkeypatch.undo()
+
+
+def test_swarm_region_progress_api_updates_and_filters_work():
+    lease = client.post("/api/v1/swarm/regions", json={
+        "agent_id": "geometry", "region_id": "progress-api-region",
+        "bounds": {"min": [1200000, 0, 0], "max": [1200010, 10, 10]},
+        "task_id": "progress-api-task", "ttl_seconds": 30
+    }).json()["lease"]
+    update = client.post("/api/v1/swarm/regions/work", json={
+        "agent_id": "geometry", "region_id": "progress-api-region",
+        "lease_id": lease["lease_id"], "status": "building",
+        "progress": 40, "note": "Terrain base generated"
+    })
+    assert update.status_code == 200
+    assert update.json()["region"]["progress"] == 40
+    listed = client.get("/api/v1/swarm/regions/work", params={
+        "agent_id": "geometry", "status": "building"
+    })
+    assert listed.status_code == 200
+    assert any(row["region_id"] == "progress-api-region" for row in listed.json()["regions"])
+    invalid = client.post("/api/v1/swarm/regions/work", json={
+        "agent_id": "geometry", "region_id": "progress-api-region",
+        "lease_id": lease["lease_id"], "status": "complete", "progress": 75
+    })
+    assert invalid.status_code == 200
+    assert invalid.json()["updated"] is False
+
