@@ -1184,3 +1184,54 @@ def test_swarm_boundary_api_rejects_invalid_geometry_and_decisions():
     })
     assert invalid_ack.status_code == 400
 
+
+
+def test_swarm_region_partition_is_deterministic_and_covers_volume(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    bounds = {"min": [-8, 0, 10], "max": [8, 12, 18]}
+    result = runtime.partition_region("world", bounds, [2, 3, 2])
+    assert result["region_count"] == 12
+    assert result["regions"][0]["region_id"] == "world/0/0/0"
+    assert result["regions"][-1]["region_id"] == "world/1/2/1"
+    assert result == runtime.partition_region("world", bounds, [2, 3, 2])
+    assert result["regions"][0]["bounds"] == {
+        "min": [-8.0, 0.0, 10.0], "max": [0.0, 4.0, 14.0]
+    }
+    assert result["regions"][-1]["bounds"]["max"] == [8.0, 12.0, 18.0]
+    for i, left in enumerate(result["regions"]):
+        for right in result["regions"][i + 1:]:
+            assert not runtime.store._regions_overlap(left["bounds"], right["bounds"])
+
+
+def test_swarm_region_partition_rejects_excessive_or_invalid_grids(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    bounds = {"min": [0, 0, 0], "max": [1, 1, 1]}
+    with pytest.raises(ValueError, match="at most 512"):
+        runtime.partition_region("world", bounds, [16, 16, 3])
+    with pytest.raises(ValueError, match="three integers"):
+        runtime.partition_region("world", bounds, [2, 0, 1])
+    with pytest.raises(ValueError, match="Region id"):
+        runtime.partition_region("", bounds, [1, 1, 1])
+
+
+def test_swarm_region_partition_api_returns_stable_cell_ids():
+    response = client.post("/api/v1/swarm/regions/partition", json={
+        "region_id": "terrain", "bounds": {
+            "min": [0, 0, 0], "max": [64, 32, 64]
+        }, "divisions": [4, 2, 4]
+    })
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["region_count"] == 32
+    assert payload["regions"][0]["region_id"] == "terrain/0/0/0"
+    assert payload["regions"][-1]["region_id"] == "terrain/3/1/3"
+    assert client.post("/api/v1/swarm/regions/partition", json={
+        "region_id": "terrain", "bounds": {
+            "min": [0, 0, 0], "max": [64, 32, 64]
+        }, "divisions": [16, 16, 3]
+    }).status_code == 400
+
