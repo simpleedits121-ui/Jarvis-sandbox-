@@ -945,3 +945,48 @@ def test_swarm_dependency_failure_blocks_downstream_agents(tmp_path, monkeypatch
     assert statuses["supervisor"] == "blocked"
     assert "geometry" not in started and "appearance" not in started
     assert result["status"] == "blocked"
+
+
+def test_swarm_entity_leases_prevent_conflicting_agents_and_allow_expiry(tmp_path, monkeypatch):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    first = runtime.acquire_entity_lease("geometry", "terrain/chunk-0", "task-a", 5)
+    assert first["acquired"] is True
+    blocked = runtime.acquire_entity_lease("appearance", "terrain/chunk-0", "task-b", 30)
+    assert blocked["acquired"] is False
+    assert blocked["lease"]["agent_id"] == "geometry"
+
+    renewed = runtime.acquire_entity_lease("geometry", "terrain/chunk-0", "task-a", 30)
+    assert renewed["acquired"] is True
+    assert renewed["lease"]["lease_id"] == first["lease"]["lease_id"]
+    assert runtime.release_entity_lease("appearance", "terrain/chunk-0", first["lease"]["lease_id"])["released"] is False
+    assert runtime.release_entity_lease("geometry", "terrain/chunk-0", first["lease"]["lease_id"])["released"] is True
+
+    second = runtime.acquire_entity_lease("appearance", "terrain/chunk-0", "task-b", 30)
+    assert second["acquired"] is True
+    assert len(runtime.entity_leases()) == 1
+
+
+def test_swarm_entity_lease_api_validates_and_exposes_active_claims():
+    acquired = client.post("/api/v1/swarm/leases", json={
+        "agent_id": "geometry", "entity_id": "world/chunk-42",
+        "task_id": "terrain-task", "ttl_seconds": 30
+    })
+    assert acquired.status_code == 200
+    payload = acquired.json()
+    assert payload["acquired"] is True
+    assert payload["lease"]["entity_id"] == "world/chunk-42"
+    visible = client.get("/api/v1/swarm/leases")
+    assert visible.status_code == 200
+    assert any(row["lease_id"] == payload["lease"]["lease_id"] for row in visible.json()["leases"])
+    released = client.post("/api/v1/swarm/leases/release", json={
+        "agent_id": "geometry", "entity_id": "world/chunk-42",
+        "lease_id": payload["lease"]["lease_id"]
+    })
+    assert released.status_code == 200 and released.json()["released"] is True
+    invalid = client.post("/api/v1/swarm/leases", json={
+        "agent_id": "geometry", "entity_id": "x", "ttl_seconds": 301
+    })
+    assert invalid.status_code == 422
+
