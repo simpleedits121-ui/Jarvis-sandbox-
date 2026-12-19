@@ -1009,3 +1009,72 @@ def test_swarm_entity_lease_arbitration_allows_only_one_concurrent_owner(tmp_pat
     assert sum(bool(result["acquired"]) for result in results) == 1
     assert len(runtime.entity_leases()) == 1
 
+
+
+def test_swarm_region_leases_allow_adjacent_regions_but_block_overlap(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    left = runtime.acquire_region_lease(
+        "geometry", "cell-left",
+        {"min": [0, 0, 0], "max": [10, 10, 10]}, "task-a", 30
+    )
+    assert left["acquired"] is True
+    adjacent = runtime.acquire_region_lease(
+        "appearance", "cell-right",
+        {"min": [10, 0, 0], "max": [20, 10, 10]}, "task-b", 30
+    )
+    assert adjacent["acquired"] is True
+    overlap = runtime.acquire_region_lease(
+        "rigging", "cell-overlap",
+        {"min": [9, 2, 2], "max": [12, 8, 8]}, "task-c", 30
+    )
+    assert overlap["acquired"] is False
+    assert overlap["lease"]["region_id"] == "cell-left"
+    assert len(runtime.region_leases()) == 2
+
+
+def test_swarm_region_lease_renewal_release_and_expiry(tmp_path, monkeypatch):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+    import jarvis_worker.swarm.runtime as runtime_module
+
+    runtime = SwarmRuntime(tmp_path)
+    clock = {"now": 1000}
+    monkeypatch.setattr(runtime_module.time, "time", lambda: clock["now"])
+    bounds = {"min": [-5, -5, -5], "max": [5, 5, 5]}
+    first = runtime.acquire_region_lease("geometry", "region-a", bounds, "task-a", 5)
+    renewed = runtime.acquire_region_lease("geometry", "region-a", bounds, "task-a", 30)
+    assert renewed["acquired"] is True
+    assert renewed["lease"]["lease_id"] == first["lease"]["lease_id"]
+    assert runtime.release_region_lease("appearance", "region-a", first["lease"]["lease_id"])["released"] is False
+    clock["now"] = 1031
+    assert runtime.region_leases() == []
+    reclaimed = runtime.acquire_region_lease(
+        "appearance", "region-b", bounds, "task-b", 30
+    )
+    assert reclaimed["acquired"] is True
+
+
+def test_swarm_region_lease_api_validates_bounds_and_lists_claims():
+    acquired = client.post("/api/v1/swarm/regions", json={
+        "agent_id": "geometry", "region_id": "terrain/0/0",
+        "bounds": {"min": [0, 0, 0], "max": [16, 32, 16]},
+        "task_id": "terrain-build", "ttl_seconds": 30
+    })
+    assert acquired.status_code == 200
+    payload = acquired.json()
+    assert payload["acquired"] is True
+    listed = client.get("/api/v1/swarm/regions")
+    assert listed.status_code == 200
+    assert any(row["lease_id"] == payload["lease"]["lease_id"] for row in listed.json()["leases"])
+    invalid = client.post("/api/v1/swarm/regions", json={
+        "agent_id": "geometry", "region_id": "bad",
+        "bounds": {"min": [0, 0, 0], "max": [0, 1, 1]}
+    })
+    assert invalid.status_code == 400
+    released = client.post("/api/v1/swarm/regions/release", json={
+        "agent_id": "geometry", "region_id": "terrain/0/0",
+        "lease_id": payload["lease"]["lease_id"]
+    })
+    assert released.status_code == 200 and released.json()["released"] is True
+
