@@ -639,6 +639,37 @@ class SwarmRuntime:
         return self.store.acquire_region_lease(region_id.strip(), normalized, agent_id,
                                                task_id, ttl_seconds, int(time.time()))
 
+
+    def acquire_region_batch(self, claims: list[dict[str, Any]]) -> dict[str, Any]:
+        if not isinstance(claims, list) or not 1 <= len(claims) <= 64:
+            raise ValueError("A region batch must contain between 1 and 64 claims")
+        normalized_claims = []
+        seen_ids = set()
+        for claim in claims:
+            if not isinstance(claim, dict):
+                raise ValueError("Each region claim must be an object")
+            agent_id = claim.get("agent_id")
+            if not isinstance(agent_id, str) or not get_agent(agent_id):
+                raise KeyError("Swarm agent not found")
+            region_id = claim.get("region_id")
+            if not isinstance(region_id, str) or not region_id.strip() or len(region_id) > 128:
+                raise ValueError("Invalid region id")
+            if region_id in seen_ids:
+                raise ValueError("Duplicate region ids are not allowed in a batch")
+            seen_ids.add(region_id)
+            task_id = claim.get("task_id")
+            if task_id is not None and (not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 64):
+                raise ValueError("Invalid task id")
+            ttl_seconds = claim.get("ttl_seconds", 30)
+            if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) or not 5 <= ttl_seconds <= 300:
+                raise ValueError("Lease duration must be between 5 and 300 seconds")
+            normalized_claims.append({
+                "agent_id": agent_id, "region_id": region_id.strip(),
+                "bounds": self._validate_region_bounds(claim.get("bounds")),
+                "task_id": task_id, "ttl_seconds": ttl_seconds,
+            })
+        return self.store.acquire_region_batch(normalized_claims, int(time.time()))
+
     def release_region_lease(self, agent_id: str, region_id: str,
                              lease_id: str) -> dict[str, Any]:
         if not get_agent(agent_id):
