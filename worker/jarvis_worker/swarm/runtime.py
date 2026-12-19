@@ -654,6 +654,7 @@ class SwarmRuntime:
             region_id = claim.get("region_id")
             if not isinstance(region_id, str) or not region_id.strip() or len(region_id) > 128:
                 raise ValueError("Invalid region id")
+            region_id = region_id.strip()
             if region_id in seen_ids:
                 raise ValueError("Duplicate region ids are not allowed in a batch")
             seen_ids.add(region_id)
