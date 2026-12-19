@@ -43,6 +43,41 @@ class SwarmRuntime:
         }
         self._agent_active_runs = {agent.agent_id: 0 for agent in AGENTS}
 
+        # A process restart must never leave an in-flight task permanently running.
+        self._recover_interrupted_tasks()
+
+    def _recover_interrupted_tasks(self) -> None:
+        """Convert checkpoints interrupted by a worker restart into retryable work."""
+        for task in self.store.list_tasks(limit=100):
+            if not isinstance(task, dict):
+                continue
+            subtasks = task.get("subtasks", [])
+            if not isinstance(subtasks, list):
+                continue
+            interrupted = [
+                item for item in subtasks
+                if isinstance(item, dict) and item.get("status") == "running"
+            ]
+            if task.get("status") != "running" and not interrupted:
+                continue
+
+            now = int(time.time())
+            for item in interrupted:
+                item["status"] = "blocked"
+                item["result"] = (
+                    "Execution interrupted by worker restart; safe to resume from this checkpoint."
+                )
+                item["interrupted_at"] = now
+            task["status"] = "blocked"
+            task["recovery_state"] = "interrupted"
+            task["updated_at"] = now
+            self.store.save_task(task)
+            self.store.add_message(
+                str(task.get("task_id", "")), "orchestrator", "team",
+                f"Worker restart recovered task; {len(interrupted)} in-flight agent(s) "
+                "were marked retryable. Completed agent checkpoints were preserved."
+            )
+
     def _read_cpu_load_1m(self) -> float | None:
         try:
             with open("/proc/loadavg", "r", encoding="utf-8") as loadavg:
@@ -380,6 +415,8 @@ class SwarmRuntime:
                     except Exception as exc:
                         subtask["status"] = "blocked"
                         subtask["result"] = f"Agent execution failed: {type(exc).__name__}"
+                        task["updated_at"] = int(time.time())
+                        self.store.save_task(task)
                         self.store.add_message(task_id, agent_id, "orchestrator", subtask["result"])
                         self.record_world_fact(
                             agent_id, "issue", subtask["result"], task_id=task_id
@@ -388,6 +425,10 @@ class SwarmRuntime:
 
                     subtask["result"] = result
                     subtask["status"] = "completed"
+                    # Commit the successful subtask before writing secondary ledgers.
+                    # A crash can then resume downstream work without re-running it.
+                    task["updated_at"] = int(time.time())
+                    self.store.save_task(task)
                     self.store.save_memory(agent_id, {
                         "task_id": task_id, "at": int(time.time()),
                         "goal": task["goal"][:500], "result_summary": result[:700]
