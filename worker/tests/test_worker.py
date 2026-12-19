@@ -689,6 +689,50 @@ def test_swarm_retry_limit_and_state_validation(tmp_path):
         runtime.retry_task(task["task_id"])
 
 
+def test_swarm_restart_recovers_running_agents_and_preserves_completed_checkpoints(tmp_path, monkeypatch):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    task = runtime.create_task("Analyze a reference image and build a character")
+    task["status"] = "running"
+    vision = next(row for row in task["subtasks"] if row["agent_id"] == "vision")
+    design = next(row for row in task["subtasks"] if row["agent_id"] == "design")
+    vision["status"] = "completed"
+    vision["result"] = "Persisted vision checkpoint"
+    design["status"] = "running"
+    runtime.store.save_task(task)
+
+    restarted = SwarmRuntime(tmp_path)
+    recovered = restarted.get_task(task["task_id"])
+    statuses = {row["agent_id"]: row["status"] for row in recovered["subtasks"]}
+    assert recovered["status"] == "blocked"
+    assert statuses["vision"] == "completed"
+    assert statuses["design"] == "blocked"
+    assert "interrupted" in recovered["recovery_state"]
+    assert "Persisted vision checkpoint" == next(
+        row["result"] for row in recovered["subtasks"] if row["agent_id"] == "vision"
+    )
+
+    original = restarted._offline_work
+    executed = []
+
+    def track_resumed(agent_id, goal, task_data):
+        executed.append(agent_id)
+        return original(agent_id, goal, task_data)
+
+    monkeypatch.setattr(restarted, "_offline_work", track_resumed)
+    completed = restarted.run_task(task["task_id"])
+    assert completed["status"] == "review"
+    assert "vision" not in executed
+    assert "design" in executed
+    assert all(row["status"] == "completed" for row in completed["subtasks"])
+    recovery_messages = [
+        row for row in restarted.messages(task["task_id"])
+        if "Worker restart recovered task" in row.get("content", "")
+    ]
+    assert len(recovery_messages) == 1
+
+
 def test_swarm_retry_api_recovers_blocked_task():
     task = client.post("/api/v1/swarm/tasks", json={"goal": "Build a character"})
     task_id = task.json()["task_id"]
