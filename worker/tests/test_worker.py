@@ -990,3 +990,22 @@ def test_swarm_entity_lease_api_validates_and_exposes_active_claims():
     })
     assert invalid.status_code == 422
 
+
+
+def test_swarm_entity_lease_arbitration_allows_only_one_concurrent_owner(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    agents = ["orchestrator", "vision", "design", "geometry",
+              "appearance", "rigging", "supervisor", "quality"]
+    with ThreadPoolExecutor(max_workers=len(agents)) as pool:
+        results = list(pool.map(
+            lambda agent_id: runtime.acquire_entity_lease(
+                agent_id, "terrain/shared-chunk", f"task-{agent_id}", 30
+            ),
+            agents
+        ))
+    assert sum(bool(result["acquired"]) for result in results) == 1
+    assert len(runtime.entity_leases()) == 1
+
