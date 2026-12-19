@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import threading
 import time
@@ -652,6 +653,66 @@ class SwarmRuntime:
 
     def region_leases(self) -> list[dict[str, Any]]:
         return self.store.list_region_leases(int(time.time()))
+
+
+    def publish_boundary(self, agent_id: str, recipient_agent_id: str,
+                         region_id: str, lease_id: str, boundary_id: str,
+                         axis: str, side: str, coordinate: float,
+                         span: list[list[float]], data: dict[str, Any],
+                         task_id: str | None = None) -> dict[str, Any]:
+        if not get_agent(agent_id) or not get_agent(recipient_agent_id):
+            raise KeyError("Swarm agent not found")
+        if agent_id == recipient_agent_id:
+            raise ValueError("Boundary recipient must be a different agent")
+        for name, value, limit in (("region id", region_id, 128),
+                                   ("lease id", lease_id, 64),
+                                   ("boundary id", boundary_id, 128)):
+            if not isinstance(value, str) or not value.strip() or len(value) > limit:
+                raise ValueError(f"Invalid {name}")
+        if task_id is not None and (not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 64):
+            raise ValueError("Invalid task id")
+        if axis not in {"x", "y", "z"} or side not in {"min", "max"}:
+            raise ValueError("Boundary axis or side is invalid")
+        if isinstance(coordinate, bool) or not isinstance(coordinate, (int, float)) or not float("-inf") < float(coordinate) < float("inf"):
+            raise ValueError("Boundary coordinate must be finite")
+        if not isinstance(span, list) or len(span) != 2 or any(
+            not isinstance(pair, list) or len(pair) != 2
+            or any(isinstance(v, bool) or not isinstance(v, (int, float))
+                   or not float("-inf") < float(v) < float("inf") for v in pair)
+            or pair[0] >= pair[1] for pair in span
+        ):
+            raise ValueError("Boundary span must contain two increasing finite coordinate pairs")
+        if not isinstance(data, dict) or len(data) > 16 or len(json.dumps(data, allow_nan=False)) > 8192:
+            raise ValueError("Boundary data must be a small JSON object (maximum 8 KB)")
+        boundary = {
+            "boundary_id": boundary_id.strip(), "agent_id": agent_id,
+            "recipient_agent_id": recipient_agent_id, "region_id": region_id.strip(),
+            "lease_id": lease_id, "task_id": task_id, "axis": axis, "side": side,
+            "coordinate": float(coordinate), "span": [[float(v) for v in pair] for pair in span],
+            "data": data,
+        }
+        return self.store.publish_boundary(boundary, int(time.time()))
+
+    def acknowledge_boundary(self, boundary_id: str, agent_id: str,
+                             decision: str, note: str | None = None) -> dict[str, Any]:
+        if not get_agent(agent_id):
+            raise KeyError("Swarm agent not found")
+        if not isinstance(boundary_id, str) or not boundary_id.strip() or len(boundary_id) > 128:
+            raise ValueError("Invalid boundary id")
+        if decision not in {"accepted", "rejected"}:
+            raise ValueError("Decision must be accepted or rejected")
+        if note is not None and (not isinstance(note, str) or len(note) > 500):
+            raise ValueError("Acknowledgement note must be 500 characters or fewer")
+        return self.store.acknowledge_boundary(boundary_id.strip(), agent_id,
+                                               decision, note, int(time.time()))
+
+    def list_boundaries(self, agent_id: str | None = None,
+                        status: str | None = None) -> list[dict[str, Any]]:
+        if agent_id is not None and not get_agent(agent_id):
+            raise KeyError("Swarm agent not found")
+        if status is not None and status not in {"pending", "accepted", "rejected"}:
+            raise ValueError("Unsupported boundary status")
+        return self.store.list_boundaries(agent_id, status)
 
     def memory(self, agent_id: str) -> dict[str, Any]:
         if not get_agent(agent_id):
