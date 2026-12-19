@@ -71,3 +71,14 @@ With the worker running, open `http://127.0.0.1:8765/docs` in a browser on the p
 
 ## Character Forge v0.6
 The offline generator creates a smoother, more detailed stylized blue-haired maid character with indexed meshes, averaged vertex normals, layered eye geometry, curved tapered hair locks, a flared layered skirt, and separate garment/accessory parts. Outputs include GLB, OBJ, MTL, and a JSON report. This is still procedural stylized geometry: UV texture maps, production rigging, skin weights, animation, and cinematic reconstruction are not implemented.
+
+
+## NanoSwarm entity leases (conflict prevention)
+
+Agents can claim a shared world entity before editing it. Leases are persisted in the swarm workspace, expire automatically, and prevent another agent/task from claiming the same entity while the claim is active. The same agent and task can renew their lease. Only the matching agent and lease ID can release it.
+
+- `POST /api/v1/swarm/leases` with `agent_id`, `entity_id`, optional `task_id`, and `ttl_seconds` (5–300).
+- `GET /api/v1/swarm/leases` lists active claims.
+- `POST /api/v1/swarm/leases/release` with `agent_id`, `entity_id`, and `lease_id`.
+
+This is a coordination primitive, not a physics or geometry engine. A game/scene adapter must acquire a lease before applying an entity-changing operation and release it when the operation completes. Expiration provides recovery if a worker exits unexpectedly.
