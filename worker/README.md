@@ -82,3 +82,14 @@ Agents can claim a shared world entity before editing it. Leases are persisted i
 - `POST /api/v1/swarm/leases/release` with `agent_id`, `entity_id`, and `lease_id`.
 
 This is a coordination primitive, not a physics or geometry engine. A game/scene adapter must acquire a lease before applying an entity-changing operation and release it when the operation completes. Expiration provides recovery if a worker exits unexpectedly.
+
+
+## NanoSwarm spatial territory reservations
+
+Agents can reserve axis-aligned 3D world regions before construction work. Reservations use half-open bounds, so regions that share a face/edge can be worked on in parallel, while any positive-volume overlap is rejected. Claims persist in the worker workspace, expire automatically, can be renewed by the same agent/task, and can only be released by the matching owner and lease ID.
+
+- `POST /api/v1/swarm/regions` with `agent_id`, `region_id`, `bounds` (`min` and `max`, each a three-number `[x, y, z]` vector), optional `task_id`, and `ttl_seconds` (5–300).
+- `GET /api/v1/swarm/regions` lists active region claims.
+- `POST /api/v1/swarm/regions/release` with `agent_id`, `region_id`, and `lease_id`.
+
+Example bounds: `{"min":[0,0,0],"max":[16,32,16]}`. This is a coordination API; scene adapters still need to acquire a region reservation before applying geometry edits. It does not itself generate or modify geometry.
