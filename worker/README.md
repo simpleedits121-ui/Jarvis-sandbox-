@@ -93,3 +93,13 @@ Agents can reserve axis-aligned 3D world regions before construction work. Reser
 - `POST /api/v1/swarm/regions/release` with `agent_id`, `region_id`, and `lease_id`.
 
 Example bounds: `{"min":[0,0,0],"max":[16,32,16]}`. This is a coordination API; scene adapters still need to acquire a region reservation before applying geometry edits. It does not itself generate or modify geometry.
+
+
+### Deterministic territory partitioning and boundary handoffs
+
+- `POST /api/v1/swarm/regions/partition` accepts a root `region_id`, 3D `bounds`, and `[x, y, z]` divisions. It returns stable cell IDs such as `terrain/0/1/2` and non-overlapping half-open bounds. Each axis supports 1–16 divisions and a request is capped at 512 cells.
+- `POST /api/v1/swarm/boundaries` publishes a boundary artifact from an agent that currently owns the referenced region lease. Include `recipient_agent_id`, `boundary_id`, `axis`, `side`, `coordinate`, two-dimensional `span`, and a small JSON `data` object.
+- `GET /api/v1/swarm/boundaries?agent_id=...&status=pending` lists handoffs involving an agent; omit filters to list all.
+- `POST /api/v1/swarm/boundaries/{boundary_id}/acknowledge` accepts `agent_id`, `decision` (`accepted` or `rejected`), and optional `note`. Only the designated recipient can decide, and a decision is immutable.
+
+Boundary publication is tied to a live producer region lease, preventing an agent from publishing a handoff after losing ownership. This records and validates handoff metadata; it does not yet weld meshes or modify geometry automatically.
