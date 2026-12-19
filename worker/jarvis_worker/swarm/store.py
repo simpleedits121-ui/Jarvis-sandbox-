@@ -256,6 +256,72 @@ class SwarmStore:
                 self._write(path, current)
             return active
 
+
+    def publish_boundary(self, boundary: dict[str, Any], now: int) -> dict[str, Any]:
+        """Publish a versioned boundary artifact only while its producer owns a live region."""
+        with self._lock:
+            regions = self._read(self.root / "regions.json") or {"leases": []}
+            claims = regions.get("leases", [])
+            owner = next((row for row in claims if isinstance(row, dict)
+                          and row.get("lease_id") == boundary["lease_id"]
+                          and row.get("region_id") == boundary["region_id"]
+                          and row.get("agent_id") == boundary["agent_id"]
+                          and isinstance(row.get("expires_at"), int)
+                          and row["expires_at"] > now), None)
+            if owner is None:
+                return {"published": False, "reason": "active_region_lease_required"}
+            path = self.root / "boundaries.json"
+            current = self._read(path) or {"boundaries": []}
+            rows = current.get("boundaries", [])
+            if not isinstance(rows, list):
+                rows = []
+            existing = next((row for row in rows if isinstance(row, dict)
+                             and row.get("boundary_id") == boundary["boundary_id"]), None)
+            if existing is not None:
+                return {"published": False, "reason": "boundary_id_exists", "boundary": existing}
+            record = {**boundary, "status": "pending", "created_at": now,
+                      "updated_at": now, "acknowledged_by": None}
+            rows.append(record)
+            current["boundaries"] = rows[-500:]
+            self._write(path, current)
+            return {"published": True, "boundary": record}
+
+    def acknowledge_boundary(self, boundary_id: str, agent_id: str,
+                             decision: str, note: str | None, now: int) -> dict[str, Any]:
+        with self._lock:
+            path = self.root / "boundaries.json"
+            current = self._read(path) or {"boundaries": []}
+            rows = current.get("boundaries", [])
+            if not isinstance(rows, list):
+                rows = []
+            record = next((row for row in rows if isinstance(row, dict)
+                           and row.get("boundary_id") == boundary_id), None)
+            if record is None:
+                return {"found": False}
+            if record.get("recipient_agent_id") != agent_id:
+                return {"found": True, "acknowledged": False, "reason": "not_the_recipient"}
+            if record.get("status") != "pending":
+                return {"found": True, "acknowledged": False, "reason": "already_decided",
+                        "boundary": record}
+            record["status"] = decision
+            record["acknowledged_by"] = agent_id
+            record["acknowledgement_note"] = note
+            record["updated_at"] = now
+            self._write(path, current)
+            return {"found": True, "acknowledged": True, "boundary": record}
+
+    def list_boundaries(self, agent_id: str | None = None,
+                        status: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            current = self._read(self.root / "boundaries.json") or {"boundaries": []}
+            rows = current.get("boundaries", [])
+            if not isinstance(rows, list):
+                return []
+            return [row for row in rows if isinstance(row, dict)
+                    and (agent_id is None or agent_id in (
+                        row.get("agent_id"), row.get("recipient_agent_id")))
+                    and (status is None or row.get("status") == status)]
+
     def add_message(self, task_id: str, sender: str, recipient: str, content: str) -> dict[str, Any]:
         if Path(task_id).name != task_id:
             raise ValueError("Invalid task id")
