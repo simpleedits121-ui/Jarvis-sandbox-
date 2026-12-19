@@ -1320,3 +1320,36 @@ def test_swarm_region_batch_api_allocates_or_rejects_whole_batch():
     invalid = client.post("/api/v1/swarm/regions/batch", json={"claims": []})
     assert invalid.status_code == 422
 
+
+
+def test_swarm_boundary_handoff_requires_face_adjacent_recipient_and_valid_span(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    producer = runtime.acquire_region_lease(
+        "geometry", "producer",
+        {"min": [0, 0, 0], "max": [10, 10, 10]}, "task", 30
+    )
+    args = ("geometry", "appearance", "producer", producer["lease"]["lease_id"])
+    base = ("boundary", "x", "max", 10, [[0, 10], [0, 10]], {})
+    missing = runtime.publish_boundary(*args, *base)
+    assert missing["published"] is False
+    assert missing["reason"] == "adjacent_recipient_region_lease_required"
+
+    runtime.acquire_region_lease(
+        "appearance", "neighbor",
+        {"min": [10, 0, 0], "max": [20, 10, 10]}, "task", 30
+    )
+    wrong_plane = runtime.publish_boundary(
+        *args, "wrong-plane", "x", "max", 9, [[0, 10], [0, 10]], {}
+    )
+    assert wrong_plane["reason"] == "boundary_not_on_producer_face"
+    outside_span = runtime.publish_boundary(
+        *args, "outside-span", "x", "max", 10, [[-1, 10], [0, 10]], {}
+    )
+    assert outside_span["reason"] == "boundary_span_outside_shared_face"
+    good = runtime.publish_boundary(
+        *args, "good-boundary", "x", "max", 10, [[0, 10], [0, 10]], {}
+    )
+    assert good["published"] is True
+
