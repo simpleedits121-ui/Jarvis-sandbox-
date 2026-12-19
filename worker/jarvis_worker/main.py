@@ -414,6 +414,17 @@ class SwarmTaskRequest(BaseModel):
 class SwarmBatchRunRequest(BaseModel):
     task_ids: list[str] = Field(min_length=1, max_length=5)
 
+class SwarmLeaseRequest(BaseModel):
+    agent_id: str = Field(min_length=3, max_length=32)
+    entity_id: str = Field(min_length=1, max_length=128)
+    task_id: str | None = Field(default=None, max_length=64)
+    ttl_seconds: int = Field(default=30, ge=5, le=300)
+
+class SwarmLeaseReleaseRequest(BaseModel):
+    agent_id: str = Field(min_length=3, max_length=32)
+    entity_id: str = Field(min_length=1, max_length=128)
+    lease_id: str = Field(min_length=1, max_length=64)
+
 class SwarmWorldFactRequest(BaseModel):
     agent_id: str = Field(min_length=3, max_length=32)
     kind: str = Field(min_length=3, max_length=24)
@@ -551,6 +562,34 @@ def swarm_record_world_fact(req: SwarmWorldFactRequest, authorization: str | Non
         raise HTTPException(404, "Swarm agent not found.")
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+
+@app.get("/api/v1/swarm/leases")
+def swarm_entity_leases(authorization: str | None = Header(default=None)):
+    auth(authorization)
+    return {"leases": SWARM.entity_leases()}
+
+@app.post("/api/v1/swarm/leases")
+def swarm_acquire_entity_lease(req: SwarmLeaseRequest,
+                               authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        return SWARM.acquire_entity_lease(req.agent_id, req.entity_id, req.task_id, req.ttl_seconds)
+    except KeyError:
+        raise HTTPException(404, "Swarm agent not found.")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+@app.post("/api/v1/swarm/leases/release")
+def swarm_release_entity_lease(req: SwarmLeaseReleaseRequest,
+                               authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        return SWARM.release_entity_lease(req.agent_id, req.entity_id, req.lease_id)
+    except KeyError:
+        raise HTTPException(404, "Swarm agent not found.")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
 
 @app.get("/api/v1/swarm/agents/{agent_id}/memory")
 def swarm_agent_memory(agent_id: str, authorization: str | None = Header(default=None)):
