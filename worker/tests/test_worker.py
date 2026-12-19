@@ -1310,9 +1310,9 @@ def test_swarm_region_batch_rejects_internal_overlap_and_duplicate_ids(tmp_path)
 def test_swarm_region_batch_api_allocates_or_rejects_whole_batch():
     response = client.post("/api/v1/swarm/regions/batch", json={"claims": [
         {"agent_id": "geometry", "region_id": "api-batch/0",
-         "bounds": {"min": [0, 0, 0], "max": [5, 5, 5]}},
+         "bounds": {"min": [500000, 0, 0], "max": [500005, 5, 5]}},
         {"agent_id": "appearance", "region_id": "api-batch/1",
-         "bounds": {"min": [5, 0, 0], "max": [10, 5, 5]}}
+         "bounds": {"min": [500005, 0, 0], "max": [500010, 5, 5]}}
     ]})
     assert response.status_code == 200
     assert response.json()["acquired"] is True
