@@ -1086,6 +1086,10 @@ def test_swarm_boundary_handoff_requires_live_region_owner_and_recipient_ack(tmp
     runtime = SwarmRuntime(tmp_path)
     bounds = {"min": [0, 0, 0], "max": [10, 10, 10]}
     lease = runtime.acquire_region_lease("geometry", "region-west", bounds, "task-1", 30)
+    runtime.acquire_region_lease(
+        "appearance", "region-east",
+        {"min": [10, 0, 0], "max": [20, 10, 10]}, "task-1", 30
+    )
     published = runtime.publish_boundary(
         "geometry", "appearance", "region-west", lease["lease"]["lease_id"],
         "edge-west-east", "x", "max", 10.0, [[0.0, 10.0], [0.0, 10.0]],
@@ -1150,6 +1154,12 @@ def test_swarm_boundary_api_publishes_lists_and_acknowledges():
     })
     assert lease_response.status_code == 200
     lease_id = lease_response.json()["lease"]["lease_id"]
+    neighbor = client.post("/api/v1/swarm/regions", json={
+        "agent_id": "appearance", "region_id": "api-neighbor",
+        "bounds": {"min": [8, 0, 0], "max": [16, 8, 8]},
+        "task_id": "api-task", "ttl_seconds": 30
+    })
+    assert neighbor.status_code == 200
     response = client.post("/api/v1/swarm/boundaries", json={
         "agent_id": "geometry", "recipient_agent_id": "appearance",
         "region_id": "api-region", "lease_id": lease_id,
