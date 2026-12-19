@@ -340,6 +340,8 @@ class SwarmStore:
             if status not in allowed.get(previous_status, set()):
                 return {"updated": False, "reason": "invalid_status_transition",
                         "current_status": previous_status}
+            if previous is not None and status != "blocked" and progress < previous.get("progress", 0):
+                return {"updated": False, "reason": "progress_cannot_decrease"}
             if status == "claimed" and progress != 0:
                 return {"updated": False, "reason": "claimed_progress_must_be_zero"}
             if status == "ready" and progress != 100:
