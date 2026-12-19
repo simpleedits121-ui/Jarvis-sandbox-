@@ -729,6 +729,36 @@ class SwarmRuntime:
         return {"region_id": region_id.strip(), "divisions": divisions,
                 "region_count": total, "regions": cells}
 
+
+    def update_region_progress(self, agent_id: str, region_id: str, lease_id: str,
+                               status: str, progress: int,
+                               note: str | None = None) -> dict[str, Any]:
+        if not get_agent(agent_id):
+            raise KeyError("Swarm agent not found")
+        if not isinstance(region_id, str) or not region_id.strip() or len(region_id) > 128:
+            raise ValueError("Invalid region id")
+        if not isinstance(lease_id, str) or not lease_id.strip() or len(lease_id) > 64:
+            raise ValueError("Invalid lease id")
+        if status not in {"claimed", "building", "blocked", "ready", "complete"}:
+            raise ValueError("Unsupported region work status")
+        if isinstance(progress, bool) or not isinstance(progress, int) or not 0 <= progress <= 100:
+            raise ValueError("Progress must be an integer between 0 and 100")
+        if note is not None and (not isinstance(note, str) or len(note) > 500):
+            raise ValueError("Progress note must be 500 characters or fewer")
+        return self.store.update_region_progress(
+            region_id.strip(), agent_id, lease_id, status, progress, note, int(time.time())
+        )
+
+    def list_region_work(self, status: str | None = None,
+                         agent_id: str | None = None) -> list[dict[str, Any]]:
+        if agent_id is not None and not get_agent(agent_id):
+            raise KeyError("Swarm agent not found")
+        if status is not None and status not in {
+            "claimed", "building", "blocked", "ready", "complete"
+        }:
+            raise ValueError("Unsupported region work status")
+        return self.store.list_region_work(status, agent_id)
+
     def publish_boundary(self, agent_id: str, recipient_agent_id: str,
                          region_id: str, lease_id: str, boundary_id: str,
                          axis: str, side: str, coordinate: float,
