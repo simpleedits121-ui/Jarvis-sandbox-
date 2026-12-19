@@ -1235,3 +1235,78 @@ def test_swarm_region_partition_api_returns_stable_cell_ids():
         }, "divisions": [16, 16, 3]
     }).status_code == 400
 
+
+
+def test_swarm_region_batch_claim_is_atomic_and_supports_parallel_cells(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    claims = [
+        {"agent_id": "geometry", "region_id": "batch/0", "task_id": "build",
+         "bounds": {"min": [0, 0, 0], "max": [10, 10, 10]}},
+        {"agent_id": "appearance", "region_id": "batch/1", "task_id": "build",
+         "bounds": {"min": [10, 0, 0], "max": [20, 10, 10]}},
+        {"agent_id": "rigging", "region_id": "batch/2", "task_id": "build",
+         "bounds": {"min": [20, 0, 0], "max": [30, 10, 10]}},
+    ]
+    result = runtime.acquire_region_batch(claims)
+    assert result["acquired"] is True
+    assert len(result["leases"]) == 3
+    assert len(runtime.region_leases()) == 3
+    renewed = runtime.acquire_region_batch(claims)
+    assert renewed["acquired"] is True
+    assert [row["lease_id"] for row in renewed["leases"]] == [
+        row["lease_id"] for row in result["leases"]
+    ]
+
+
+def test_swarm_region_batch_conflict_leaves_no_partial_claims(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    first = runtime.acquire_region_lease(
+        "geometry", "occupied",
+        {"min": [5, 5, 5], "max": [15, 15, 15]}, "existing", 30
+    )
+    claims = [
+        {"agent_id": "appearance", "region_id": "free-cell", "task_id": "new",
+         "bounds": {"min": [0, 0, 0], "max": [4, 4, 4]}},
+        {"agent_id": "rigging", "region_id": "blocked-cell", "task_id": "new",
+         "bounds": {"min": [10, 10, 10], "max": [20, 20, 20]}},
+    ]
+    result = runtime.acquire_region_batch(claims)
+    assert result["acquired"] is False
+    assert result["reason"] == "region_already_reserved"
+    assert len(runtime.region_leases()) == 1
+    assert runtime.region_leases()[0]["lease_id"] == first["lease"]["lease_id"]
+
+
+def test_swarm_region_batch_rejects_internal_overlap_and_duplicate_ids(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    base = {"agent_id": "geometry", "region_id": "cell", "task_id": "task",
+            "bounds": {"min": [0, 0, 0], "max": [10, 10, 10]}}
+    overlap = {**base, "agent_id": "appearance", "region_id": "cell-2",
+               "bounds": {"min": [9, 0, 0], "max": [12, 10, 10]}}
+    result = runtime.acquire_region_batch([base, overlap])
+    assert result["acquired"] is False
+    assert result["reason"] == "batch_regions_overlap"
+    with pytest.raises(ValueError, match="Duplicate region ids"):
+        runtime.acquire_region_batch([base, base])
+    assert runtime.region_leases() == []
+
+
+def test_swarm_region_batch_api_allocates_or_rejects_whole_batch():
+    response = client.post("/api/v1/swarm/regions/batch", json={"claims": [
+        {"agent_id": "geometry", "region_id": "api-batch/0",
+         "bounds": {"min": [0, 0, 0], "max": [5, 5, 5]}},
+        {"agent_id": "appearance", "region_id": "api-batch/1",
+         "bounds": {"min": [5, 0, 0], "max": [10, 5, 5]}}
+    ]})
+    assert response.status_code == 200
+    assert response.json()["acquired"] is True
+    assert len(response.json()["leases"]) == 2
+    invalid = client.post("/api/v1/swarm/regions/batch", json={"claims": []})
+    assert invalid.status_code == 422
+
