@@ -181,6 +181,81 @@ class SwarmStore:
                 self._write(path, current)
             return active
 
+
+    @staticmethod
+    def _regions_overlap(left: dict[str, Any], right: dict[str, Any]) -> bool:
+        # Half-open AABBs: touching faces/edges are adjacent, not overlapping.
+        return all(
+            left["min"][axis] < right["max"][axis]
+            and right["min"][axis] < left["max"][axis]
+            for axis in range(3)
+        )
+
+    def acquire_region_lease(self, region_id: str, bounds: dict[str, Any],
+                             agent_id: str, task_id: str | None,
+                             ttl_seconds: int, now: int) -> dict[str, Any]:
+        """Atomically reserve a 3D world region; overlapping reservations conflict."""
+        with self._lock:
+            path = self.root / "regions.json"
+            current = self._read(path) or {"leases": []}
+            leases = current.get("leases", [])
+            if not isinstance(leases, list):
+                leases = []
+            leases = [row for row in leases if isinstance(row, dict)
+                      and isinstance(row.get("expires_at"), int) and row["expires_at"] > now]
+            conflict = next((row for row in leases
+                             if self._regions_overlap(row["bounds"], bounds)), None)
+            if conflict is not None:
+                if (conflict.get("region_id") == region_id
+                    and conflict.get("agent_id") == agent_id
+                    and conflict.get("task_id") == task_id):
+                    conflict["expires_at"] = now + ttl_seconds
+                    current["leases"] = leases
+                    self._write(path, current)
+                    return {"acquired": True, "lease": conflict}
+                current["leases"] = leases
+                self._write(path, current)
+                return {"acquired": False, "lease": conflict}
+            lease = {
+                "lease_id": str(uuid.uuid4()), "region_id": region_id,
+                "bounds": bounds, "agent_id": agent_id, "task_id": task_id,
+                "created_at": now, "expires_at": now + ttl_seconds,
+            }
+            leases.append(lease)
+            current["leases"] = leases[-200:]
+            self._write(path, current)
+            return {"acquired": True, "lease": lease}
+
+    def release_region_lease(self, region_id: str, agent_id: str,
+                             lease_id: str, now: int) -> bool:
+        with self._lock:
+            path = self.root / "regions.json"
+            current = self._read(path) or {"leases": []}
+            leases = current.get("leases", [])
+            if not isinstance(leases, list):
+                leases = []
+            active = [row for row in leases if isinstance(row, dict)
+                      and isinstance(row.get("expires_at"), int) and row["expires_at"] > now]
+            match = next((row for row in active if row.get("region_id") == region_id
+                          and row.get("agent_id") == agent_id and row.get("lease_id") == lease_id), None)
+            current["leases"] = [row for row in active if row is not match]
+            self._write(path, current)
+            return match is not None
+
+    def list_region_leases(self, now: int) -> list[dict[str, Any]]:
+        with self._lock:
+            path = self.root / "regions.json"
+            current = self._read(path) or {"leases": []}
+            leases = current.get("leases", [])
+            if not isinstance(leases, list):
+                leases = []
+            active = [row for row in leases if isinstance(row, dict)
+                      and isinstance(row.get("expires_at"), int) and row["expires_at"] > now]
+            if len(active) != len(leases):
+                current["leases"] = active
+                self._write(path, current)
+            return active
+
     def add_message(self, task_id: str, sender: str, recipient: str, content: str) -> dict[str, Any]:
         if Path(task_id).name != task_id:
             raise ValueError("Invalid task id")
