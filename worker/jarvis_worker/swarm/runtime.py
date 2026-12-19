@@ -603,6 +603,56 @@ class SwarmRuntime:
     def entity_leases(self) -> list[dict[str, Any]]:
         return self.store.list_entity_leases(int(time.time()))
 
+
+    @staticmethod
+    def _validate_region_bounds(bounds: dict[str, Any]) -> dict[str, list[float]]:
+        if not isinstance(bounds, dict) or set(bounds) != {"min", "max"}:
+            raise ValueError("Region bounds must contain min and max 3D coordinates")
+        normalized: dict[str, list[float]] = {}
+        for key in ("min", "max"):
+            values = bounds[key]
+            if not isinstance(values, (list, tuple)) or len(values) != 3:
+                raise ValueError("Region bounds must use three coordinates per corner")
+            if any(isinstance(v, bool) or not isinstance(v, (int, float))
+                   or not float("-inf") < float(v) < float("inf") for v in values):
+                raise ValueError("Region coordinates must be finite numbers")
+            normalized[key] = [float(v) for v in values]
+        if any(normalized["min"][i] >= normalized["max"][i] for i in range(3)):
+            raise ValueError("Each region minimum must be less than its maximum")
+        if any(abs(v) > 1_000_000_000 for corner in normalized.values() for v in corner):
+            raise ValueError("Region coordinates exceed the supported world range")
+        return normalized
+
+    def acquire_region_lease(self, agent_id: str, region_id: str,
+                             bounds: dict[str, Any], task_id: str | None = None,
+                             ttl_seconds: int = 30) -> dict[str, Any]:
+        if not get_agent(agent_id):
+            raise KeyError("Agent not found")
+        if not isinstance(region_id, str) or not region_id.strip() or len(region_id) > 128:
+            raise ValueError("Region id must contain 1 to 128 characters")
+        if task_id is not None and (not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 64):
+            raise ValueError("Invalid task id")
+        if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) or not 5 <= ttl_seconds <= 300:
+            raise ValueError("Lease duration must be between 5 and 300 seconds")
+        normalized = self._validate_region_bounds(bounds)
+        return self.store.acquire_region_lease(region_id.strip(), normalized, agent_id,
+                                               task_id, ttl_seconds, int(time.time()))
+
+    def release_region_lease(self, agent_id: str, region_id: str,
+                             lease_id: str) -> dict[str, Any]:
+        if not get_agent(agent_id):
+            raise KeyError("Agent not found")
+        if not isinstance(region_id, str) or not region_id.strip() or len(region_id) > 128:
+            raise ValueError("Invalid region id")
+        if not isinstance(lease_id, str) or not lease_id.strip() or len(lease_id) > 64:
+            raise ValueError("Invalid lease id")
+        released = self.store.release_region_lease(region_id.strip(), agent_id,
+                                                   lease_id, int(time.time()))
+        return {"released": released, "region_id": region_id.strip()}
+
+    def region_leases(self) -> list[dict[str, Any]]:
+        return self.store.list_region_leases(int(time.time()))
+
     def memory(self, agent_id: str) -> dict[str, Any]:
         if not get_agent(agent_id):
             raise KeyError("Agent not found")
