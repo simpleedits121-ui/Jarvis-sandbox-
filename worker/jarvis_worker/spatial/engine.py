@@ -190,3 +190,27 @@ class SpatialEngine:
                        "parameters":{"radius":sc},"transform":{"position":pos,"rotation":[0,0,0]},"region":reg,"worker":worker}))
         return {"created":len(made),"objects":made,"events":self.log["events"][-len(stages):],
                 "note":"Editable low-cost blockout; not a finished anatomical character or neural reconstruction."}
+
+
+    @_serialized
+    def operation_batch(self, operations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Apply a bounded group of primitive operations as one rollback-safe transaction."""
+        if not isinstance(operations, list) or not 1 <= len(operations) <= 32:
+            raise ValueError("A geometry batch must contain 1 to 32 operations")
+        if any(not isinstance(item, dict) or item.get("operation") != "create_primitive"
+               for item in operations):
+            raise ValueError("Region batches only support create_primitive operations")
+        if len(self.scene["objects"]) + len(operations) > MAX_SCENE_OBJECTS:
+            raise ValueError(f"Scene object limit reached ({MAX_SCENE_OBJECTS})")
+        before_scene = copy.deepcopy(self.scene)
+        before_log = copy.deepcopy(self.log)
+        created = []
+        try:
+            for operation in operations:
+                created.append(self.operation(operation))
+        except Exception:
+            self.scene = before_scene
+            self.log = before_log
+            self._save()
+            raise
+        return created
