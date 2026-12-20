@@ -230,9 +230,9 @@ class SpatialEngine:
         """Apply a bounded group of primitive operations as one rollback-safe transaction."""
         if not isinstance(operations, list) or not 1 <= len(operations) <= 32:
             raise ValueError("A geometry batch must contain 1 to 32 operations")
-        if any(not isinstance(item, dict) or item.get("operation") != "create_primitive"
-               for item in operations):
-            raise ValueError("Region batches only support create_primitive operations")
+        if any(not isinstance(item, dict) or item.get("operation") not in
+               {"create_primitive", "create_terrain_chunk"} for item in operations):
+            raise ValueError("Region batches only support primitive and terrain-chunk operations")
         if len(self.scene["objects"]) + len(operations) > MAX_SCENE_OBJECTS:
             raise ValueError(f"Scene object limit reached ({MAX_SCENE_OBJECTS})")
         before_scene = copy.deepcopy(self.scene)
