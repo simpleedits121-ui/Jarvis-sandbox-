@@ -6,15 +6,44 @@ import struct
 from pathlib import Path
 from typing import Any
 
-ALLOWED_TYPES = {"cube", "sphere", "cylinder", "capsule", "plane"}
+ALLOWED_TYPES = {"cube", "sphere", "cylinder", "capsule", "plane", "terrain_chunk"}
 
 
-def _geometry(kind: str) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]], list[int]]:
+def _geometry(kind: str, parameters: dict[str, Any] | None = None) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]], list[int]]:
     vertices: list[tuple[float, float, float]] = []
     normals: list[tuple[float, float, float]] = []
     indices: list[int] = []
 
-    if kind == "cube":
+    if kind == "terrain_chunk":
+        params=parameters if isinstance(parameters,dict) else {}
+        resolution=int(params.get("resolution",16))
+        width=float(params.get("width",16)); depth=float(params.get("depth",16))
+        amplitude=float(params.get("amplitude",2)); seed=int(params.get("seed",1))
+        for z in range(resolution+1):
+            for x in range(resolution+1):
+                u=x/resolution; v=z/resolution
+                phase=(seed%997)*0.013
+                wave=(math.sin((u*3.2+phase)*math.pi)*math.cos((v*2.7-phase)*math.pi)*0.55
+                      + math.sin((u*7.1+v*4.3+phase)*math.pi)*0.2
+                      + math.cos((v*8.3-u*2.1-phase)*math.pi)*0.15)
+                vertices.append(((u-0.5)*width,wave*amplitude,(v-0.5)*depth))
+        for z in range(resolution+1):
+            for x in range(resolution+1):
+                left=max(0,x-1); right=min(resolution,x+1)
+                back=max(0,z-1); front=min(resolution,z+1)
+                h_l=vertices[z*(resolution+1)+left][1]
+                h_r=vertices[z*(resolution+1)+right][1]
+                h_b=vertices[back*(resolution+1)+x][1]
+                h_f=vertices[front*(resolution+1)+x][1]
+                nx=-(h_r-h_l); ny=2*width/resolution; nz=-(h_f-h_b)
+                length=math.sqrt(nx*nx+ny*ny+nz*nz) or 1
+                normals.append((nx/length,ny/length,nz/length))
+        for z in range(resolution):
+            for x in range(resolution):
+                a=z*(resolution+1)+x; b=a+1
+                d=(z+1)*(resolution+1)+x; c=d+1
+                indices.extend((a,d,b,b,d,c))
+    elif kind == "cube":
         faces = [
             ((0, 0, -1), [(-1,-1,-1),(1,-1,-1),(1,1,-1),(-1,1,-1)]),
             ((0, 0, 1), [(-1,-1,1),(-1,1,1),(1,1,1),(1,-1,1)]),
@@ -131,7 +160,7 @@ def export_scene(scene: dict[str, Any], destination: Path) -> dict[str, int]:
 
     for obj in objects:
         kind = obj["type"]
-        vertices, normals, indices = _geometry(kind)
+        vertices, normals, indices = _geometry(kind, obj.get("parameters"))
         transform = obj.get("transform") if isinstance(obj.get("transform"), dict) else {}
         position = _vector(transform.get("position"), (0,0,0), "position", -100000, 100000)
         rotation = _vector(transform.get("rotation"), (0,0,0), "rotation", -360000, 360000)
