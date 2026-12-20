@@ -442,6 +442,13 @@ class SwarmRegionLeaseReleaseRequest(BaseModel):
 
 
 
+class SwarmRegionBuildRequest(BaseModel):
+    agent_id: str = Field(min_length=3, max_length=32)
+    region_id: str = Field(min_length=1, max_length=128)
+    lease_id: str = Field(min_length=1, max_length=64)
+    operations: list[dict[str, Any]] = Field(min_length=1, max_length=32)
+    note: str | None = Field(default=None, max_length=500)
+
 class SwarmRegionProgressRequest(BaseModel):
     agent_id: str = Field(min_length=3, max_length=32)
     region_id: str = Field(min_length=1, max_length=128)
@@ -682,6 +689,53 @@ def swarm_list_region_work(status: str | None = None, agent_id: str | None = Non
     auth(authorization)
     try:
         return {"regions": SWARM.list_region_work(status, agent_id)}
+    except KeyError:
+        raise HTTPException(404, "Swarm agent not found.")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+@app.post("/api/v1/swarm/regions/build")
+def swarm_build_region(req: SwarmRegionBuildRequest,
+                       authorization: str | None = Header(default=None)):
+    """Execute real editable scene primitives only while the caller owns the region lease."""
+    auth(authorization)
+    lease = next((row for row in SWARM.region_leases()
+                  if row.get("region_id") == req.region_id
+                  and row.get("agent_id") == req.agent_id
+                  and row.get("lease_id") == req.lease_id), None)
+    if lease is None:
+        raise HTTPException(409, "A live matching region lease is required.")
+    bounds = lease.get("bounds", {})
+    minimum, maximum = bounds.get("min"), bounds.get("max")
+    if not isinstance(minimum, list) or not isinstance(maximum, list):
+        raise HTTPException(409, "Region lease has invalid bounds.")
+    prepared = []
+    for item in req.operations:
+        if item.get("operation") != "create_primitive":
+            raise HTTPException(400, "Region build accepts create_primitive operations only.")
+        transform = item.get("transform") if isinstance(item.get("transform"), dict) else {}
+        position = transform.get("position", [0, 0, 0])
+        if not isinstance(position, list) or len(position) != 3:
+            raise HTTPException(400, "Every primitive needs a three-axis position.")
+        try:
+            inside = all(float(minimum[i]) <= float(position[i]) <= float(maximum[i])
+                         for i in range(3))
+        except (TypeError, ValueError, OverflowError):
+            inside = False
+        if not inside:
+            raise HTTPException(400, "Primitive position must lie inside the leased region.")
+        operation = dict(item)
+        operation["region"] = req.region_id
+        operation["worker"] = req.agent_id
+        prepared.append(operation)
+    try:
+        created = SPATIAL.operation_batch(prepared)
+        progress = SWARM.update_region_progress(
+            req.agent_id, req.region_id, req.lease_id, "building",
+            min(99, max(1, len(created) * 10)), req.note
+        )
+        return {"ok": True, "region_id": req.region_id,
+                "created": len(created), "objects": created, "progress": progress}
     except KeyError:
         raise HTTPException(404, "Swarm agent not found.")
     except ValueError as exc:
