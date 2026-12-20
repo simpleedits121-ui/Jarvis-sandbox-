@@ -711,8 +711,8 @@ def swarm_build_region(req: SwarmRegionBuildRequest,
         raise HTTPException(409, "Region lease has invalid bounds.")
     prepared = []
     for item in req.operations:
-        if item.get("operation") != "create_primitive":
-            raise HTTPException(400, "Region build accepts create_primitive operations only.")
+        if item.get("operation") not in {"create_primitive", "create_terrain_chunk"}:
+            raise HTTPException(400, "Region build accepts primitive or terrain-chunk operations only.")
         transform = item.get("transform") if isinstance(item.get("transform"), dict) else {}
         position = transform.get("position", [0, 0, 0])
         if not isinstance(position, list) or len(position) != 3:
