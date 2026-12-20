@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import re
 import shutil
@@ -725,6 +726,24 @@ def swarm_build_region(req: SwarmRegionBuildRequest,
         if not inside:
             raise HTTPException(400, "Primitive position must lie inside the leased region.")
         operation = dict(item)
+        if operation.get("operation") == "create_terrain_chunk":
+            params = operation.get("parameters", {})
+            if not isinstance(params, dict):
+                raise HTTPException(400, "Terrain parameters must be an object.")
+            width, depth = params.get("width", 16.0), params.get("depth", 16.0)
+            try:
+                width, depth = float(width), float(depth)
+                if (not math.isfinite(width) or not math.isfinite(depth)
+                        or width < 0.1 or depth < 0.1):
+                    raise ValueError
+            except (TypeError, ValueError, OverflowError):
+                raise HTTPException(400, "Terrain width and depth must be finite positive numbers.")
+            # Terrain chunks are centered on their transform position. Validate the
+            # complete X/Z footprint, not just the center, before committing a batch.
+            x, z = float(position[0]), float(position[2])
+            if (x - width / 2 < float(minimum[0]) or x + width / 2 > float(maximum[0])
+                    or z - depth / 2 < float(minimum[2]) or z + depth / 2 > float(maximum[2])):
+                raise HTTPException(400, "Terrain chunk footprint must fit inside the leased region.")
         operation["region"] = req.region_id
         operation["worker"] = req.agent_id
         prepared.append(operation)

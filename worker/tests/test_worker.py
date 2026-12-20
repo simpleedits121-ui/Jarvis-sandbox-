@@ -1585,3 +1585,43 @@ def test_terrain_chunk_rejects_unsafe_resolution():
     })
     assert response.status_code == 400
 
+
+
+def test_swarm_region_build_rejects_terrain_chunk_spilling_out_of_lease_without_partial_write():
+    lease = client.post("/api/v1/swarm/regions", json={
+        "agent_id": "geometry", "region_id": "terrain-footprint",
+        "bounds": {"min": [2400000, 0, 0], "max": [2400100, 100, 100]},
+        "ttl_seconds": 60
+    }).json()["lease"]
+    before = len(client.get("/api/v1/spatial/scene").json()["scene"]["objects"])
+    response = client.post("/api/v1/swarm/regions/build", json={
+        "agent_id": "geometry", "region_id": "terrain-footprint",
+        "lease_id": lease["lease_id"], "operations": [
+            {"operation": "create_primitive", "type": "cube",
+             "transform": {"position": [2400001, 1, 1]}},
+            {"operation": "create_terrain_chunk",
+             "parameters": {"width": 32, "depth": 32, "resolution": 8},
+             "transform": {"position": [2400005, 0, 50]}}
+        ]
+    })
+    assert response.status_code == 400
+    assert "footprint" in response.json()["detail"]
+    after = len(client.get("/api/v1/spatial/scene").json()["scene"]["objects"])
+    assert after == before
+
+
+def test_swarm_region_build_rejects_non_finite_terrain_footprint():
+    lease = client.post("/api/v1/swarm/regions", json={
+        "agent_id": "geometry", "region_id": "terrain-invalid-footprint",
+        "bounds": {"min": [2500000, 0, 0], "max": [2500100, 100, 100]},
+        "ttl_seconds": 60
+    }).json()["lease"]
+    response = client.post("/api/v1/swarm/regions/build", json={
+        "agent_id": "geometry", "region_id": "terrain-invalid-footprint",
+        "lease_id": lease["lease_id"], "operations": [{
+            "operation": "create_terrain_chunk",
+            "parameters": {"width": float("inf"), "depth": 16, "resolution": 8},
+            "transform": {"position": [2500050, 0, 50]}
+        }]
+    })
+    assert response.status_code == 400
