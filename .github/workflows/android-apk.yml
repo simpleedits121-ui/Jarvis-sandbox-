@@ -3,6 +3,13 @@ name: Android APK
 on:
   push:
     branches: [main, 'feature/**']
+    paths:
+      - "app/**"
+      - "gradle/**"
+      - "build.gradle"
+      - "settings.gradle"
+      - "gradle.properties"
+      - ".github/workflows/android-apk.yml"
   workflow_dispatch:
 
 concurrency:

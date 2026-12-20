@@ -4,7 +4,13 @@ on:
   push:
     branches:
       - feature/spatial-os-product
+    paths:
+      - "worker/**"
+      - ".github/workflows/worker-tests.yml"
   pull_request:
+    paths:
+      - "worker/**"
+      - ".github/workflows/worker-tests.yml"
 
 jobs:
   worker-tests:

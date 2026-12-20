@@ -1557,12 +1557,12 @@ def test_swarm_region_build_rejects_outside_geometry_without_partial_write():
 
 def test_swarm_region_build_generates_exportable_terrain_chunk():
     lease = client.post("/api/v1/swarm/regions", json={
-        "agent_id": "terrain", "region_id": "terrain-build",
+        "agent_id": "geometry", "region_id": "terrain-build",
         "bounds": {"min": [2300000, 0, 0], "max": [2300100, 100, 100]},
         "ttl_seconds": 60
     }).json()["lease"]
     built = client.post("/api/v1/swarm/regions/build", json={
-        "agent_id": "terrain", "region_id": "terrain-build",
+        "agent_id": "geometry", "region_id": "terrain-build",
         "lease_id": lease["lease_id"], "operations": [{
             "operation": "create_terrain_chunk", "name": "HillChunk",
             "parameters": {"width": 32, "depth": 32, "resolution": 24,
