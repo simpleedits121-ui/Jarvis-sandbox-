@@ -584,6 +584,17 @@ def swarm_run_task(task_id: str, authorization: str | None = Header(default=None
     except KeyError:
         raise HTTPException(404, "Swarm task not found.")
 
+@app.post("/api/v1/swarm/tasks/recover")
+def swarm_recover_tasks(req: SwarmBatchRunRequest,
+                        authorization: str | None = Header(default=None)):
+    """Retry selected blocked tasks; completed agent checkpoints remain intact."""
+    auth(authorization)
+    try:
+        return SWARM.recover_tasks(req.task_ids)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
 @app.post("/api/v1/swarm/tasks/run-batch")
 def swarm_run_batch(req: SwarmBatchRunRequest, authorization: str | None = Header(default=None)):
     auth(authorization)

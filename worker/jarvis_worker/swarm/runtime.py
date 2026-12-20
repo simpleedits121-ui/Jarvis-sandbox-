@@ -497,6 +497,38 @@ class SwarmRuntime:
                 "agent_concurrency_limit": self._resource_snapshot()["max_agent_concurrency"],
                 "task_concurrency_limit": self._resource_snapshot()["max_task_concurrency"]}
 
+    def recover_tasks(self, task_ids: list[str]) -> dict[str, Any]:
+        """Retry selected blocked tasks while preserving completed agent checkpoints."""
+        if not isinstance(task_ids, list) or not 1 <= len(task_ids) <= 5:
+            raise ValueError("Provide between 1 and 5 task IDs for recovery")
+        if any(not isinstance(task_id, str) or not task_id.strip() for task_id in task_ids):
+            raise ValueError("Task IDs must be non-empty strings")
+        if len(set(task_ids)) != len(task_ids):
+            raise ValueError("Duplicate task IDs are not allowed")
+
+        results: dict[str, dict[str, Any]] = {}
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        limit = min(self._resource_snapshot()["max_task_concurrency"], len(task_ids))
+        with ThreadPoolExecutor(max_workers=limit, thread_name_prefix="jarvis-recovery") as pool:
+            futures = {pool.submit(self.retry_task, task_id): task_id for task_id in task_ids}
+            for future in as_completed(futures):
+                task_id = futures[future]
+                try:
+                    results[task_id] = future.result()
+                except KeyError:
+                    results[task_id] = {"task_id": task_id, "status": "not_found", "error": "Task not found"}
+                except ValueError as exc:
+                    results[task_id] = {"task_id": task_id, "status": "not_recoverable", "error": str(exc)}
+                except Exception as exc:
+                    results[task_id] = {"task_id": task_id, "status": "error",
+                                        "error": f"Recovery failed: {type(exc).__name__}"}
+
+        ordered = [results[task_id] for task_id in task_ids]
+        recovered = sum(item.get("status") in ("review", "completed") for item in ordered)
+        return {"requested": len(task_ids), "recovered": recovered,
+                "failed": len(task_ids) - recovered, "results": ordered,
+                "task_concurrency_limit": self._resource_snapshot()["max_task_concurrency"]}
+
     def _offline_work(self, agent_id: str, goal: str, task: dict[str, Any]) -> str:
         agent = get_agent(agent_id)
         if agent_id == "supervisor":

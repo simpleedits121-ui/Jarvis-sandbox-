@@ -1663,3 +1663,59 @@ def test_terrain_chunk_persists_world_origin_from_transform():
     assert obj["parameters"]["world_origin_x"] == 120
     assert obj["parameters"]["world_origin_z"] == 40
 
+def test_swarm_batch_recovery_retries_blocked_tasks_and_preserves_completed_agents(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    task = runtime.create_task("Build a small stylized character")
+    completed = task["subtasks"][0]
+    completed["status"] = "completed"
+    completed["result"] = "Design checkpoint preserved"
+    blocked = task["subtasks"][1]
+    blocked["status"] = "blocked"
+    blocked["result"] = "Temporary worker interruption"
+    task["status"] = "blocked"
+    task["retry_count"] = 0
+    runtime.store.save_task(task)
+
+    result = runtime.recover_tasks([task["task_id"]])
+    assert result["requested"] == 1
+    assert result["recovered"] == 1
+    recovered = runtime.get_task(task["task_id"])
+    assert recovered["status"] == "review"
+    assert recovered["retry_count"] == 1
+    assert recovered["subtasks"][0]["result"] == "Design checkpoint preserved"
+    assert all(item["status"] == "completed" for item in recovered["subtasks"])
+
+
+def test_swarm_batch_recovery_reports_missing_and_non_blocked_tasks(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    task = runtime.create_task("Prepare a simple scene")
+    result = runtime.recover_tasks([task["task_id"], "missing-task"])
+    assert result["recovered"] == 0
+    assert result["failed"] == 2
+    assert result["results"][0]["status"] == "not_recoverable"
+    assert result["results"][1]["status"] == "not_found"
+
+
+def test_swarm_batch_recovery_api_retries_selected_blocked_tasks():
+    task = client.post("/api/v1/swarm/tasks", json={
+        "goal": "Prepare a recovery test scene"
+    }).json()
+    stored = SWARM.get_task(task["task_id"])
+    stored["status"] = "blocked"
+    stored["retry_count"] = 0
+    for item in stored["subtasks"]:
+        item["status"] = "blocked"
+        item["result"] = "Simulated interrupted worker"
+    SWARM.store.save_task(stored)
+
+    response = client.post("/api/v1/swarm/tasks/recover", json={
+        "task_ids": [task["task_id"]]
+    })
+    assert response.status_code == 200
+    assert response.json()["recovered"] == 1
+    assert response.json()["results"][0]["status"] == "review"
+
