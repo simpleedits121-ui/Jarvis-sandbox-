@@ -1503,3 +1503,52 @@ def test_swarm_region_progress_api_updates_and_filters_work():
     assert invalid.status_code == 200
     assert invalid.json()["updated"] is False
 
+
+
+
+def test_swarm_region_build_requires_live_lease_and_creates_editable_geometry():
+    lease = client.post("/api/v1/swarm/regions", json={
+        "agent_id": "geometry", "region_id": "build-region",
+        "bounds": {"min": [2000000, 0, 0], "max": [2000010, 10, 10]},
+        "task_id": "build-task", "ttl_seconds": 60
+    }).json()["lease"]
+    denied = client.post("/api/v1/swarm/regions/build", json={
+        "agent_id": "appearance", "region_id": "build-region",
+        "lease_id": lease["lease_id"], "operations": [{
+            "operation": "create_primitive", "type": "cube",
+            "transform": {"position": [2000001, 1, 1]}
+        }]
+    })
+    assert denied.status_code == 409
+    built = client.post("/api/v1/swarm/regions/build", json={
+        "agent_id": "geometry", "region_id": "build-region",
+        "lease_id": lease["lease_id"], "operations": [{
+            "operation": "create_primitive", "type": "cube", "name": "SwarmCell",
+            "transform": {"position": [2000001, 1, 1]},
+        }]
+    })
+    assert built.status_code == 200
+    assert built.json()["created"] == 1
+    assert built.json()["objects"][0]["region"] == "build-region"
+    assert built.json()["objects"][0]["worker"] == "geometry"
+
+
+def test_swarm_region_build_rejects_outside_geometry_without_partial_write():
+    lease = client.post("/api/v1/swarm/regions", json={
+        "agent_id": "geometry", "region_id": "bounded-build-region",
+        "bounds": {"min": [2100000, 0, 0], "max": [2100010, 10, 10]},
+        "ttl_seconds": 60
+    }).json()["lease"]
+    before = len(client.get("/api/v1/spatial/scene").json()["scene"]["objects"])
+    response = client.post("/api/v1/swarm/regions/build", json={
+        "agent_id": "geometry", "region_id": "bounded-build-region",
+        "lease_id": lease["lease_id"], "operations": [
+            {"operation": "create_primitive", "type": "cube",
+             "transform": {"position": [2100001, 1, 1]}},
+            {"operation": "create_primitive", "type": "sphere",
+             "transform": {"position": [2200000, 1, 1]}}
+        ]
+    })
+    assert response.status_code == 400
+    after = len(client.get("/api/v1/spatial/scene").json()["scene"]["objects"])
+    assert after == before
