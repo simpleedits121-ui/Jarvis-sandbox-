@@ -1610,7 +1610,7 @@ def test_swarm_region_build_rejects_terrain_chunk_spilling_out_of_lease_without_
     assert after == before
 
 
-def test_swarm_region_build_rejects_non_finite_terrain_footprint():
+def test_swarm_region_build_rejects_invalid_terrain_dimensions():
     lease = client.post("/api/v1/swarm/regions", json={
         "agent_id": "geometry", "region_id": "terrain-invalid-footprint",
         "bounds": {"min": [2500000, 0, 0], "max": [2500100, 100, 100]},
@@ -1620,8 +1620,11 @@ def test_swarm_region_build_rejects_non_finite_terrain_footprint():
         "agent_id": "geometry", "region_id": "terrain-invalid-footprint",
         "lease_id": lease["lease_id"], "operations": [{
             "operation": "create_terrain_chunk",
-            "parameters": {"width": float("inf"), "depth": 16, "resolution": 8},
+            "parameters": {"width": -1, "depth": 16, "resolution": 8},
             "transform": {"position": [2500050, 0, 50]}
         }]
     })
     assert response.status_code == 400
+    assert "positive numbers" in response.json()["detail"]
+
+
