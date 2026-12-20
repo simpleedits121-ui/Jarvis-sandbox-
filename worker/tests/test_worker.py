@@ -1553,3 +1553,35 @@ def test_swarm_region_build_rejects_outside_geometry_without_partial_write():
     assert response.status_code == 400
     after = len(client.get("/api/v1/spatial/scene").json()["scene"]["objects"])
     assert after == before
+
+
+def test_swarm_region_build_generates_exportable_terrain_chunk():
+    lease = client.post("/api/v1/swarm/regions", json={
+        "agent_id": "terrain", "region_id": "terrain-build",
+        "bounds": {"min": [2300000, 0, 0], "max": [2300100, 100, 100]},
+        "ttl_seconds": 60
+    }).json()["lease"]
+    built = client.post("/api/v1/swarm/regions/build", json={
+        "agent_id": "terrain", "region_id": "terrain-build",
+        "lease_id": lease["lease_id"], "operations": [{
+            "operation": "create_terrain_chunk", "name": "HillChunk",
+            "parameters": {"width": 32, "depth": 32, "resolution": 24,
+                           "amplitude": 4, "seed": 42},
+            "transform": {"position": [2300050, 0, 50]}
+        }]
+    })
+    assert built.status_code == 200
+    assert built.json()["created"] == 1
+    assert built.json()["objects"][0]["type"] == "terrain_chunk"
+    exported = client.get("/api/v1/spatial/export/glb")
+    assert exported.status_code == 200
+    assert exported.content[:4] == b"glTF"
+
+
+def test_terrain_chunk_rejects_unsafe_resolution():
+    response = client.post("/api/v1/spatial/operations", json={
+        "operation": "create_terrain_chunk",
+        "parameters": {"resolution": 1000}
+    })
+    assert response.status_code == 400
+
