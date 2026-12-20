@@ -116,3 +116,8 @@ Boundary handoffs are geometrically checked: the producer boundary must lie exac
 - `GET /api/v1/swarm/regions/work?agent_id=...&status=...` filters the persisted work ledger. A new lease on a reclaimed region starts a fresh progress record rather than inheriting the previous owner's checkpoint.
 
 This ledger tracks coordination and reported progress; it does not independently verify generated geometry or claim that a physical construction step occurred.
+
+
+### First procedural terrain construction worker
+
+NanoSwarm region builds now accept create_terrain_chunk alongside primitive placement. A terrain chunk stores editable width, depth, amplitude, grid resolution, and deterministic seed parameters. The local GLB exporter converts it into a triangulated heightfield mesh with generated normals. Resolution is bounded to 2–64 cells per axis (maximum 4,225 vertices per chunk). This is procedural heightfield terrain, not voxel/SDF underground geometry or a full erosion simulation.
