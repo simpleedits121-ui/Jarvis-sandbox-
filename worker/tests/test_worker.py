@@ -1530,7 +1530,8 @@ def test_swarm_region_build_requires_live_lease_and_creates_editable_geometry():
     assert built.status_code == 200
     assert built.json()["created"] == 1
     assert built.json()["objects"][0]["region"] == "build-region"
-    assert built.json()["objects"][0]["worker"] == "geometry"
+    events = client.get("/api/v1/spatial/scene").json()["recent_events"]
+    assert any(event["worker"] == "geometry" and event["object_id"] == built.json()["objects"][0]["id"] for event in events)
 
 
 def test_swarm_region_build_rejects_outside_geometry_without_partial_write():
