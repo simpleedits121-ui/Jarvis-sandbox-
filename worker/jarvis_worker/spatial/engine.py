@@ -77,6 +77,39 @@ class SpatialEngine:
         if not isinstance(op, dict):
             raise ValueError("Invalid operation")
         kind=op.get("operation")
+        if kind=="create_terrain_chunk":
+            params=op.get("parameters",{})
+            if not isinstance(params,dict):
+                raise ValueError("Invalid terrain parameters")
+            def bounded_int(key, default, low, high):
+                value=params.get(key,default)
+                if isinstance(value,bool) or not isinstance(value,int) or not low<=value<=high:
+                    raise ValueError(f"Terrain {key} must be an integer from {low} to {high}")
+                return value
+            resolution=bounded_int("resolution",16,2,64)
+            width=params.get("width",16.0); depth=params.get("depth",16.0)
+            amplitude=params.get("amplitude",2.0)
+            for label,value,low,high in (("width",width,0.1,10000),("depth",depth,0.1,10000),("amplitude",amplitude,0,10000)):
+                if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(float(value)) or not low<=float(value)<=high:
+                    raise ValueError(f"Terrain {label} must be finite and between {low} and {high}")
+            seed=bounded_int("seed",1,-2147483648,2147483647)
+            transform=op.get("transform",{})
+            if not isinstance(transform,dict):
+                raise ValueError("Invalid transform")
+            position=_finite_vector(transform.get("position"),[0,0,0],"position",-100000,100000)
+            obj={"id":str(uuid.uuid4()),"name":str(op.get("name","TerrainChunk"))[:64],
+                 "type":"terrain_chunk","transform":{"position":position,"rotation":[0,0,0]},
+                 "scale":[1,1,1],"parameters":{"width":float(width),"depth":float(depth),
+                 "amplitude":float(amplitude),"resolution":resolution,"seed":seed},
+                 "material":{"base_color":[0.32,0.48,0.25,1],"roughness":0.95},
+                 "region":op.get("region","general"),"parent":op.get("parent")}
+            if len(self.scene["objects"])>=MAX_SCENE_OBJECTS:
+                raise ValueError(f"Scene object limit reached ({MAX_SCENE_OBJECTS})")
+            self.scene["objects"].append(obj)
+            self._event(op.get("worker","builder"),"generate_terrain",
+                        f"Generated {resolution}x{resolution} terrain grid",obj["id"])
+            self._save()
+            return obj
         if kind=="create_primitive":
             typ=op.get("type","")
             if typ not in ALLOWED: raise ValueError("Unsupported primitive")
