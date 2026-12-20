@@ -100,7 +100,8 @@ class SpatialEngine:
             obj={"id":str(uuid.uuid4()),"name":str(op.get("name","TerrainChunk"))[:64],
                  "type":"terrain_chunk","transform":{"position":position,"rotation":[0,0,0]},
                  "scale":[1,1,1],"parameters":{"width":float(width),"depth":float(depth),
-                 "amplitude":float(amplitude),"resolution":resolution,"seed":seed},
+                 "amplitude":float(amplitude),"resolution":resolution,"seed":seed,
+                 "world_origin_x":position[0],"world_origin_z":position[2]},
                  "material":{"base_color":[0.32,0.48,0.25,1],"roughness":0.95},
                  "region":op.get("region","general"),"parent":op.get("parent")}
             if len(self.scene["objects"])>=MAX_SCENE_OBJECTS:

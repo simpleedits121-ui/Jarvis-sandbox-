@@ -15,34 +15,58 @@ def _geometry(kind: str, parameters: dict[str, Any] | None = None) -> tuple[list
     indices: list[int] = []
 
     if kind == "terrain_chunk":
-        params=parameters if isinstance(parameters,dict) else {}
-        resolution=int(params.get("resolution",16))
-        width=float(params.get("width",16)); depth=float(params.get("depth",16))
-        amplitude=float(params.get("amplitude",2)); seed=int(params.get("seed",1))
-        for z in range(resolution+1):
-            for x in range(resolution+1):
-                u=x/resolution; v=z/resolution
-                phase=(seed%997)*0.013
-                wave=(math.sin((u*3.2+phase)*math.pi)*math.cos((v*2.7-phase)*math.pi)*0.55
-                      + math.sin((u*7.1+v*4.3+phase)*math.pi)*0.2
-                      + math.cos((v*8.3-u*2.1-phase)*math.pi)*0.15)
-                vertices.append(((u-0.5)*width,wave*amplitude,(v-0.5)*depth))
-        for z in range(resolution+1):
-            for x in range(resolution+1):
-                left=max(0,x-1); right=min(resolution,x+1)
-                back=max(0,z-1); front=min(resolution,z+1)
-                h_l=vertices[z*(resolution+1)+left][1]
-                h_r=vertices[z*(resolution+1)+right][1]
-                h_b=vertices[back*(resolution+1)+x][1]
-                h_f=vertices[front*(resolution+1)+x][1]
-                nx=-(h_r-h_l); ny=2*width/resolution; nz=-(h_f-h_b)
-                length=math.sqrt(nx*nx+ny*ny+nz*nz) or 1
-                normals.append((nx/length,ny/length,nz/length))
+        params = parameters if isinstance(parameters, dict) else {}
+        resolution = int(params.get("resolution", 16))
+        width = float(params.get("width", 16))
+        depth = float(params.get("depth", 16))
+        amplitude = float(params.get("amplitude", 2))
+        seed = int(params.get("seed", 1))
+        origin_x = float(params.get("world_origin_x", 0))
+        origin_z = float(params.get("world_origin_z", 0))
+        phase = (seed % 997) * 0.013
+
+        def height_at(world_x: float, world_z: float) -> float:
+            # Sample a seed-stable world-space field. Adjacent chunks therefore
+            # evaluate the same height at shared world coordinates.
+            wave = (
+                math.sin((world_x * 0.1 + phase) * math.pi)
+                * math.cos((world_z * 0.08 - phase) * math.pi) * 0.55
+                + math.sin((world_x * 0.22 + world_z * 0.14 + phase) * math.pi) * 0.2
+                + math.cos((world_z * 0.26 - world_x * 0.07 - phase) * math.pi) * 0.15
+            )
+            return wave * amplitude
+
+        step_x = width / resolution
+        step_z = depth / resolution
+        for z in range(resolution + 1):
+            local_z = (z / resolution - 0.5) * depth
+            world_z = origin_z + local_z
+            for x in range(resolution + 1):
+                local_x = (x / resolution - 0.5) * width
+                world_x = origin_x + local_x
+                vertices.append((local_x, height_at(world_x, world_z), local_z))
+        # Central differences sample beyond chunk edges, so adjacent chunks
+        # with matching grids also produce identical shared-edge normals.
+        for z in range(resolution + 1):
+            world_z = origin_z + (z / resolution - 0.5) * depth
+            for x in range(resolution + 1):
+                world_x = origin_x + (x / resolution - 0.5) * width
+                h_l = height_at(world_x - step_x, world_z)
+                h_r = height_at(world_x + step_x, world_z)
+                h_b = height_at(world_x, world_z - step_z)
+                h_f = height_at(world_x, world_z + step_z)
+                nx = -(h_r - h_l) / (2 * step_x)
+                ny = 1.0
+                nz = -(h_f - h_b) / (2 * step_z)
+                length = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+                normals.append((nx / length, ny / length, nz / length))
         for z in range(resolution):
             for x in range(resolution):
-                a=z*(resolution+1)+x; b=a+1
-                d=(z+1)*(resolution+1)+x; c=d+1
-                indices.extend((a,d,b,b,d,c))
+                a = z * (resolution + 1) + x
+                b = a + 1
+                d = (z + 1) * (resolution + 1) + x
+                c = d + 1
+                indices.extend((a, d, b, b, d, c))
     elif kind == "cube":
         faces = [
             ((0, 0, -1), [(-1,-1,-1),(1,-1,-1),(1,1,-1),(-1,1,-1)]),

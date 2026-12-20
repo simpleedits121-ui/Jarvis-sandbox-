@@ -1627,4 +1627,39 @@ def test_swarm_region_build_rejects_invalid_terrain_dimensions():
     assert response.status_code == 400
     assert "positive numbers" in response.json()["detail"]
 
+def test_adjacent_terrain_chunks_have_matching_world_space_edge_heights_and_normals():
+    from jarvis_worker.spatial.export import _geometry
+
+    common = {"width": 16, "depth": 16, "resolution": 16,
+              "amplitude": 5, "seed": 73, "world_origin_z": 40}
+    left_params = {**common, "world_origin_x": 100}
+    right_params = {**common, "world_origin_x": 116}
+    left_vertices, left_normals, _ = _geometry("terrain_chunk", left_params)
+    right_vertices, right_normals, _ = _geometry("terrain_chunk", right_params)
+
+    stride = common["resolution"] + 1
+    for row in range(stride):
+        left_index = row * stride + common["resolution"]
+        right_index = row * stride
+        assert left_vertices[left_index][1] == pytest.approx(
+            right_vertices[right_index][1], abs=1e-12
+        )
+        for axis in range(3):
+            assert left_normals[left_index][axis] == pytest.approx(
+                right_normals[right_index][axis], abs=1e-12
+            )
+
+
+def test_terrain_chunk_persists_world_origin_from_transform():
+    from pathlib import Path
+    from jarvis_worker.spatial.engine import SpatialEngine
+
+    engine = SpatialEngine(Path(tempfile.mkdtemp(prefix="terrain-origin-test-")))
+    obj = engine.operation({
+        "operation": "create_terrain_chunk",
+        "parameters": {"width": 16, "depth": 16, "resolution": 8, "seed": 9},
+        "transform": {"position": [120, 3, 40]}
+    })
+    assert obj["parameters"]["world_origin_x"] == 120
+    assert obj["parameters"]["world_origin_z"] == 40
 
