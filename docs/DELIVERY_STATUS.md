@@ -28,13 +28,17 @@ All worker APIs except `/health` require the configured bearer token when one is
 
 ## Verification
 
-The end-to-end test drives the authenticated FastAPI route with an explicitly mocked OpenAI-compatible test adapter. It verifies skill invocation, task creation, region lease/progress, geometry and GLB export, project persistence, and artifact download. This proves the integration boundary and workflow behavior; it does not prove neural inference because the test adapter returns a controlled response.
+The automated end-to-end test drives the FastAPI route with an explicitly mocked OpenAI-compatible test adapter. It verifies skill invocation, task creation, region lease/progress, geometry and GLB export, project persistence, and artifact download. This test proves integration behavior but does not stand in for neural inference.
+
+On 2026-12-22, this Android ARM64 Termux environment also ran a real local inference check using Termux `llama-cpp` 1.2.0 and Qwen2.5-0.5B-Instruct Q4_K_M. `worker/run_local_gguf.sh` loaded the 485,452,288-byte GGUF on `127.0.0.1:8080`; `/v1/models` discovered the loaded model and an actual `/v1/chat/completions` request returned HTTP 200. The worker was then configured against that endpoint: `/api/v1/agent/chat` returned `provider=local`, and a “build a small workshop scene” request ran through the Spatial Forge skill and swarm coordinator, persisted a `completed` project, and returned a GLB. A subsequent project detail read showed `reasoning_mode=local_model`, `swarm_status=review`, and no validation error; artifact download returned 34,744 bytes whose SHA256 matched persisted metadata (`31fb14f646b8b2c6d3d9c74329b6c178336a82df26e03f022febcbf1b02d3520`).
+
+The 0.5B model’s text was weak and repetitive, including malformed/repeated placeholder action text. The workshop geometry came from the registered deterministic Spatial Forge recipe selected from the request, not from the model designing a reliable object plan. This verifies real model loading and routing plus the integrated construction pipeline; it does not establish high-quality reasoning from this small model.
 
 The Python worker suite runs in GitHub Actions with Python 3.12. The Android APK workflow builds the Compose client separately. Consult the workflow run attached to the exact branch commit for current results.
 
 ## Current limits
 
-- Actual GGUF inference requires a separately installed local OpenAI-compatible runtime and model. This repository has not verified a specific Qwen or other GGUF model on a target Android device.
+- Real GGUF inference was verified in the current Android ARM64 Termux environment with Qwen2.5-0.5B-Instruct Q4_K_M and llama.cpp 1.2.0. Runtime and weights are installed separately and are not bundled in the repository. This small model is weak at general planning, and other target devices/models still need their own performance and memory checks.
 - Agent screen model output is collected as a complete response; streamed tokens are not yet surfaced.
 - Most swarm specialists produce bounded coordination reports/checklists. Scene construction is performed by the Spatial Forge skill; geometry, appearance, and quality agents verify persisted scene evidence. Vision, research, coding, security, and recovery agents are not independent model-backed tool executors.
 - Territory scheduling is exposed through deterministic partitioning and capability/load-aware atomic leases. Scene creation uses one task-scoped region; automatic multi-agent geometry subdivision/assembly and mesh welding are not implemented.

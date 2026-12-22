@@ -36,9 +36,17 @@ The Python virtual environment is kept under Termux's private home. Generated pr
 Run a local inference server on the same phone that exposes an OpenAI-compatible `/v1/chat/completions` endpoint. With a compatible `llama-server` binary installed, launch it through the repository helper:
 
 ```bash
+pkg update
+pkg install openssl llama-cpp curl
+mkdir -p "$HOME/models"
+curl --fail --location --retry 3 \
+  'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf' \
+  -o "$HOME/models/qwen2.5-0.5b-instruct-q4_k_m.gguf"
 cd ~/storage/downloads/JarvisSandbox/worker
-JARVIS_GGUF_MODEL="$HOME/models/qwen-local-q4.gguf" bash run_local_gguf.sh
+JARVIS_GGUF_MODEL="$HOME/models/qwen2.5-0.5b-instruct-q4_k_m.gguf" bash run_local_gguf.sh
 ```
+
+This uses the Qwen organization’s Qwen2.5 0.5B instruct Q4_K_M GGUF as a small starter model (Apache-2.0). The model download is about 491 MB and requires an internet connection; inference after download is local. A 0.5B model can follow simple instructions, but it is not strong enough for reliable complex planning or coding.
 
 The helper checks the model file, llama-server executable, context and thread settings, and available memory before starting the server. It binds only to `127.0.0.1`, defaults to a 2048 token context, at most four CPU threads and CPU inference. You can set `JARVIS_LLAMA_CONTEXT` (512–8192), `JARVIS_LLAMA_THREADS` (1–8), `JARVIS_LLAMA_PORT`, and `JARVIS_LLAMA_SERVER_BIN` for a compatible build. It requires available memory of at least 120% of the GGUF file size; this is a conservative preflight estimate, not a guarantee that a model will fit because context/KV cache and runtime overhead vary by architecture.
 

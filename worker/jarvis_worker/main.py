@@ -17,7 +17,23 @@ from typing import Any
 import httpx
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, conlist
+
+
+def bounded_list(item_type: Any, minimum: int, maximum: int):
+    """Build a bounded list field with Pydantic v1/v2 keyword compatibility."""
+    try:
+        return conlist(item_type, min_length=minimum, max_length=maximum)
+    except TypeError:
+        return conlist(item_type, min_items=minimum, max_items=maximum)
+
+
+def model_data(model: BaseModel, *, exclude_none: bool = False) -> dict[str, Any]:
+    """Serialize request models on both Pydantic major versions."""
+    dump = getattr(model, "model_dump", None)
+    if callable(dump):
+        return dump(exclude_none=exclude_none)
+    return model.dict(exclude_none=exclude_none)
 
 APP_ROOT = Path(os.environ.get("JARVIS_WORKSPACE", Path.home() / "storage" / "downloads" / "JARVIS_WORKSPACE")).resolve()
 UPLOADS = APP_ROOT / "uploads"
@@ -615,7 +631,7 @@ class SwarmTaskRequest(BaseModel):
     goal: str = Field(min_length=3, max_length=4000)
 
 class SwarmBatchRunRequest(BaseModel):
-    task_ids: list[str] = Field(min_length=1, max_length=5)
+    task_ids: bounded_list(str, 1, 5)
 
 class SwarmLeaseRequest(BaseModel):
     agent_id: str = Field(min_length=3, max_length=32)
@@ -649,7 +665,7 @@ class SwarmRegionBuildRequest(BaseModel):
     agent_id: str = Field(min_length=3, max_length=32)
     region_id: str = Field(min_length=1, max_length=128)
     lease_id: str = Field(min_length=1, max_length=64)
-    operations: list[dict[str, Any]] = Field(min_length=1, max_length=32)
+    operations: bounded_list(dict, 1, 32)
     note: str | None = Field(default=None, max_length=500)
 
 class SwarmRegionProgressRequest(BaseModel):
@@ -661,7 +677,7 @@ class SwarmRegionProgressRequest(BaseModel):
     note: str | None = Field(default=None, max_length=500)
 
 class SwarmRegionBatchRequest(BaseModel):
-    claims: list[dict[str, Any]] = Field(min_length=1, max_length=64)
+    claims: bounded_list(dict, 1, 64)
 
 class SwarmRegionScheduleRequest(BaseModel):
     region_id: str = Field(min_length=1, max_length=96)
@@ -1153,7 +1169,7 @@ def spatial_scene(authorization: str | None = Header(default=None)):
 def spatial_operation(req: SpatialOperationRequest, authorization: str | None = Header(default=None)):
     auth(authorization)
     try:
-        return {"ok": True, "object": SPATIAL.operation(req.model_dump(exclude_none=True))}
+        return {"ok": True, "object": SPATIAL.operation(model_data(req, exclude_none=True))}
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 
