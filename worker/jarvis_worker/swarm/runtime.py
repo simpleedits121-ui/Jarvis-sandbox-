@@ -726,6 +726,42 @@ class SwarmRuntime:
         return self.store.list_region_leases(int(time.time()))
 
 
+    def schedule_regions(self, region_id: str, bounds: dict[str, Any],
+                         divisions: list[int], task_id: str | None = None,
+                         ttl_seconds: int = 60) -> dict[str, Any]:
+        """Partition and atomically assign regions to available capable geometry agents."""
+        if task_id is not None and self.get_task(task_id) is None:
+            raise ValueError("Scheduled region task was not found")
+        if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) or not 5 <= ttl_seconds <= 300:
+            raise ValueError("Lease duration must be between 5 and 300 seconds")
+        partition = self.partition_region(region_id, bounds, divisions)
+        if partition["region_count"] > 64:
+            raise ValueError("A scheduling batch may contain at most 64 regions")
+        limits = self._resource_snapshot()
+        available = [row for row in self.agents()
+                     if "region_construction" in row.get("capabilities", [])
+                     and row.get("status") not in {"paused", "retired"}
+                     and int(row.get("active_runs", 0)) < limits["max_agent_concurrency"]]
+        if not available:
+            return {"acquired": False, "reason": "no_available_region_construction_agent",
+                    "regions": partition["regions"], "assignments": []}
+        loads = {str(row["agent_id"]): int(row.get("active_runs", 0)) for row in available}
+        claims = []
+        assignments = []
+        for cell in partition["regions"]:
+            agent_id = min(loads, key=lambda candidate: (loads[candidate], candidate))
+            loads[agent_id] += 1
+            claims.append({"agent_id": agent_id, "region_id": cell["region_id"],
+                           "bounds": cell["bounds"], "task_id": task_id,
+                           "ttl_seconds": ttl_seconds})
+            assignments.append({"region_id": cell["region_id"], "agent_id": agent_id,
+                                "bounds": cell["bounds"]})
+        acquired = self.acquire_region_batch(claims)
+        return {**acquired, "scheduler": "capability_load_balanced",
+                "region_count": partition["region_count"], "assignments": assignments,
+                "resource_limits": limits}
+
+
 
     def partition_region(self, region_id: str, bounds: dict[str, Any],
                          divisions: list[int]) -> dict[str, Any]:

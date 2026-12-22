@@ -406,14 +406,16 @@ def build_spatial_scene(root: Path, name: str, description: str,
     if swarm_runtime is not None:
         task_id = task_id or str(uuid.uuid4())
         region_id = f"scene/{task_id}"
-        claim = swarm_runtime.acquire_region_lease(
-            "geometry", region_id,
+        scheduled = swarm_runtime.schedule_regions(
+            region_id,
             {"min": [-50.0, -10.0, -50.0], "max": [50.0, 50.0, 50.0]},
-            task_id=task_id, ttl_seconds=300,
+            [1, 1, 1], task_id=task_id, ttl_seconds=300,
         )
-        if not claim.get("acquired"):
+        if not scheduled.get("acquired"):
             raise ValueError("Scene construction could not claim its spatial region")
-        lease_id = claim["lease"]["lease_id"]
+        lease = scheduled["leases"][0]
+        region_id = lease["region_id"]
+        lease_id = lease["lease_id"]
         claimed = swarm_runtime.update_region_progress(
             "geometry", region_id, lease_id, "claimed", 0, "Scene geometry region assigned"
         )

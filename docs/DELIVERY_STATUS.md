@@ -21,6 +21,7 @@ This document describes the checked-in behavior of the Android app and local Ter
 - `GET /api/v1/projects?limit=50`
 - `GET /api/v1/projects/{project_id}`
 - `GET /api/v1/projects/{project_id}/artifact`
+- `POST /api/v1/swarm/regions/schedule` partitions a bounded world region and atomically leases cells to available agents that declare region-construction capability.
 - `GET /api/v1/swarm/tasks`, `GET /api/v1/swarm/regions/work`, and the existing lease, partition, build, boundary, recovery, and world-state APIs.
 
 All worker APIs except `/health` require the configured bearer token when one is set. Non-loopback worker binding is refused without `JARVIS_ACCESS_TOKEN`.
@@ -36,6 +37,6 @@ The Python worker suite runs in GitHub Actions with Python 3.12. The Android APK
 - Actual GGUF inference requires a separately installed local OpenAI-compatible runtime and model. This repository has not verified a specific Qwen or other GGUF model on a target Android device.
 - Agent screen model output is collected as a complete response; streamed tokens are not yet surfaced.
 - Most swarm specialists produce bounded coordination reports/checklists. Scene construction is performed by the Spatial Forge skill; geometry, appearance, and quality agents verify persisted scene evidence. Vision, research, coding, security, and recovery agents are not independent model-backed tool executors.
-- Territory scheduling is exposed through leases and batch APIs. Scene creation uses one task-scoped region; general automatic multi-worker subdivision/assembly and mesh welding are not implemented.
+- Territory scheduling is exposed through deterministic partitioning and capability/load-aware atomic leases. Scene creation uses one task-scoped region; automatic multi-agent geometry subdivision/assembly and mesh welding are not implemented.
 - Project memory and swarm/task state are local JSON records. There is no vector search, account identity system, multi-user authorization, or API rate limiter.
 - The generated scenes are editable procedural primitive blockouts. Image-to-3D neural reconstruction, production mesh topology, UV texture generation, and cinematic visual validation remain unavailable.

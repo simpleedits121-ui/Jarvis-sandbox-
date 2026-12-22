@@ -323,6 +323,39 @@ def test_swarm_rejects_invalid_task_and_unknown_task():
     assert client.post("/api/v1/swarm/tasks", json={"goal": "x"}).status_code == 422
     assert client.get("/api/v1/swarm/tasks/not-a-real-id").status_code == 404
 
+def test_region_scheduler_api_returns_deterministic_capability_assignments():
+    task = client.post("/api/v1/swarm/tasks", json={"goal": "Schedule a terrain build"}).json()
+    response = client.post("/api/v1/swarm/regions/schedule", json={
+        "region_id": "terrain-api", "bounds": {"min": [0, 0, 0], "max": [8, 4, 8]},
+        "divisions": [2, 1, 1], "task_id": task["task_id"],
+    })
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["acquired"] is True
+    assert payload["region_count"] == 2
+    assert [row["region_id"] for row in payload["assignments"]] == [
+        "terrain-api/0/0/0", "terrain-api/1/0/0"
+    ]
+    assert all(row["agent_id"] == "geometry" for row in payload["assignments"])
+    from jarvis_worker.main import SWARM
+    for lease in payload["leases"]:
+        SWARM.release_region_lease(lease["agent_id"], lease["region_id"], lease["lease_id"])
+
+def test_region_scheduler_api_returns_deterministic_capability_assignments():
+    task = client.post("/api/v1/swarm/tasks", json={"goal": "Schedule a terrain build"}).json()
+    response = client.post("/api/v1/swarm/regions/schedule", json={
+        "region_id": "terrain-api", "bounds": {"min": [0, 0, 0], "max": [8, 4, 8]},
+        "divisions": [2, 1, 1], "task_id": task["task_id"],
+    })
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["acquired"] is True
+    assert payload["region_count"] == 2
+    assert [row["region_id"] for row in payload["assignments"]] == [
+        "terrain-api/0/0/0", "terrain-api/1/0/0"
+    ]
+    assert all(row["agent_id"] == "geometry" for row in payload["assignments"])
+
 
 def test_swarm_agent_memory_is_available_after_run():
     created = client.post("/api/v1/swarm/tasks", json={"goal": "Plan character geometry"})
@@ -1878,4 +1911,27 @@ def test_swarm_batch_recovery_api_retries_selected_blocked_tasks():
     assert response.status_code == 200
     assert response.json()["recovered"] == 1
     assert response.json()["results"][0]["status"] == "review"
+
+def test_swarm_region_scheduler_matches_capabilities_and_respects_worker_availability(tmp_path, monkeypatch):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    monkeypatch.setattr(runtime, "_resource_snapshot", lambda: {
+        "max_agent_concurrency": 2, "max_task_concurrency": 2,
+        "available_memory_mb": 4096, "memory_pressure": False,
+    })
+    task = runtime.create_task("Construct a tiled terrain scene")
+    bounds = {"min": [0, 0, 0], "max": [16, 8, 16]}
+    scheduled = runtime.schedule_regions("terrain", bounds, [2, 1, 2], task["task_id"])
+    assert scheduled["acquired"] is True
+    assert scheduled["scheduler"] == "capability_load_balanced"
+    assert scheduled["region_count"] == 4
+    assert {row["agent_id"] for row in scheduled["assignments"]} == {"geometry"}
+    assert len(runtime.region_leases()) == 4
+
+    runtime.set_agent_lifecycle("geometry", "pause")
+    unavailable = runtime.schedule_regions("other", bounds, [1, 1, 1], task["task_id"])
+    assert unavailable["acquired"] is False
+    assert unavailable["reason"] == "no_available_region_construction_agent"
+    assert len(runtime.region_leases()) == 4
 

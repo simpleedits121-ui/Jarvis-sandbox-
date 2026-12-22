@@ -617,6 +617,13 @@ class SwarmRegionProgressRequest(BaseModel):
 class SwarmRegionBatchRequest(BaseModel):
     claims: list[dict[str, Any]] = Field(min_length=1, max_length=64)
 
+class SwarmRegionScheduleRequest(BaseModel):
+    region_id: str = Field(min_length=1, max_length=96)
+    bounds: dict[str, Any]
+    divisions: list[int]
+    task_id: str | None = Field(default=None, max_length=64)
+    ttl_seconds: int = Field(default=60, ge=5, le=300)
+
 class SwarmRegionPartitionRequest(BaseModel):
     region_id: str = Field(min_length=1, max_length=96)
     bounds: dict[str, Any]
@@ -995,6 +1002,16 @@ def swarm_acquire_region_batch(req: SwarmRegionBatchRequest,
         return SWARM.acquire_region_batch(req.claims)
     except KeyError:
         raise HTTPException(404, "Swarm agent not found.")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+@app.post("/api/v1/swarm/regions/schedule")
+def swarm_schedule_regions(req: SwarmRegionScheduleRequest,
+                           authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        return SWARM.schedule_regions(req.region_id, req.bounds, req.divisions,
+                                      req.task_id, req.ttl_seconds)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 

@@ -24,6 +24,7 @@ import kotlin.concurrent.thread
 
 private data class SwarmAgentUi(val id: String, val name: String, val role: String, val objective: String)
 private data class SwarmTaskUi(val id: String, val goal: String, val status: String, val subtasks: Int, val done: Int, val review: String)
+private data class SwarmRegionUi(val id: String, val agent: String, val status: String, val progress: Int, val note: String)
 
 @Composable
 fun SwarmDashboard(workerUrl: String, workerToken: String) {
@@ -31,6 +32,7 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
     DisposableEffect(requestScope) { onDispose { requestScope.cancel() } }
     var agents by remember { mutableStateOf<List<SwarmAgentUi>>(emptyList()) }
     var tasks by remember { mutableStateOf<List<SwarmTaskUi>>(emptyList()) }
+    var regions by remember { mutableStateOf<List<SwarmRegionUi>>(emptyList()) }
     var goal by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var status by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Connect to the local Termux worker to load your team.") }
     var busy by remember { mutableStateOf(false) }
@@ -46,12 +48,14 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
             val result = runCatching {
                 val a = agentHttp(workerUrl, "/api/v1/swarm/agents", workerToken, "GET", requestScope = requestScope).optJSONArray("agents")
                 val t = agentHttp(workerUrl, "/api/v1/swarm/tasks?limit=30", workerToken, "GET", requestScope = requestScope).optJSONArray("tasks")
+                val r = agentHttp(workerUrl, "/api/v1/swarm/regions/work", workerToken, "GET", requestScope = requestScope).optJSONArray("regions")
                 val aa = buildList { if (a != null) for (i in 0 until a.length()) { val x = a.optJSONObject(i) ?: continue; add(SwarmAgentUi(x.optString("agent_id"), x.optString("name"), x.optString("role"), x.optString("objective"))) } }
                 val tt = buildList { if (t != null) for (i in 0 until t.length()) { val x = t.optJSONObject(i) ?: continue; val s = x.optJSONArray("subtasks"); var count = 0; var done = 0; if (s != null) for (j in 0 until s.length()) { count++; if (s.optJSONObject(j)?.optString("status") == "completed") done++ }; add(SwarmTaskUi(x.optString("task_id"), x.optString("goal"), x.optString("status"), count, done, x.optJSONObject("review")?.optString("note") ?: "")) } }
-                aa to tt
+                val rr = buildList { if (r != null) for (i in 0 until r.length()) { val x = r.optJSONObject(i) ?: continue; add(SwarmRegionUi(x.optString("region_id"), x.optString("agent_id"), x.optString("status"), x.optInt("progress").coerceIn(0, 100), x.optString("note"))) } }
+                Triple(aa, tt, rr)
             }
             requestScope.postMain {
-                result.onSuccess { (aa, tt) -> agents = aa; tasks = tt; status = "Worker connected • ${aa.size} agents • ${tt.size} tasks" }
+                result.onSuccess { (aa, tt, rr) -> agents = aa; tasks = tt; regions = rr; status = "Worker connected • ${aa.size} agents • ${tt.size} tasks • ${rr.size} regions" }
                     .onFailure { status = "Worker connection failed: ${it.message}" }
                 busy = false
             }
@@ -198,6 +202,7 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
                     Icon(Icons.Default.RocketLaunch, null); Spacer(Modifier.width(7.dp)); Text("Create Swarm Task")
                 }
                 Text("TASK BOARD  •  ${tasks.size}", color = Color(0xFF55D6FF), fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
+                Text("CONSTRUCTION REGIONS  •  ${regions.size}", color = Color(0xFF55D6FF), fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
             }
             items(tasks, key = { it.id }) { task ->
                 Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111B2B))) {
@@ -211,6 +216,16 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
                             Button(onClick = { runTask(task) }, enabled = !busy && task.status != "review", modifier = Modifier.weight(1f)) { Text("Run team") }
                             OutlinedButton(onClick = { selectedTaskId = task.id; taskDetail = task.review.ifBlank { "No review report yet." }.take(12000) }, modifier = Modifier.weight(1f)) { Text("Details") }
                         }
+                    }
+                }
+            }
+            items(regions, key = { it.id }) { region ->
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF0D1B28))) {
+                    Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(region.id, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
+                        Text("${region.agent} • ${region.status} • ${region.progress}%", color = Color(0xFF91A4BC), fontSize = 10.sp)
+                        LinearProgressIndicator(progress = { region.progress / 100f }, modifier = Modifier.fillMaxWidth())
+                        if (region.note.isNotBlank()) Text(region.note, color = Color(0xFFB7C6D8), fontSize = 10.sp)
                     }
                 }
             }

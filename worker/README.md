@@ -112,6 +112,7 @@ Boundary publication is tied to a live producer region lease, preventing an agen
 
 
 - `POST /api/v1/swarm/regions/batch` atomically acquires 1–64 region claims. Each claim includes `agent_id`, `region_id`, `bounds`, optional `task_id`, and optional `ttl_seconds`. The operation either grants every claim or grants none; overlapping cells or an existing reservation reject the whole batch. Repeating an identical owner/task/region/bounds claim renews its lease.
+- `POST /api/v1/swarm/regions/schedule` partitions a world AABB and atomically leases cells to available agents that declare `region_construction`. It uses deterministic least-load assignment and caps each batch at 64 cells.
 
 Boundary handoffs are geometrically checked: the producer boundary must lie exactly on the producer region face, the recipient must hold a live reservation for a face-adjacent region, and the declared two-dimensional span must fit inside the shared face. Merely naming another agent is not sufficient.
 
