@@ -3,9 +3,13 @@ from __future__ import annotations
 import json
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
+
+
+_REGISTRY_LOCK = threading.RLock()
 
 
 @dataclass(frozen=True)
@@ -29,7 +33,7 @@ class SkillRegistry:
         self.workspace = workspace.resolve()
         self.state_path = self.workspace / "skill-state.json"
         self.audit_path = self.workspace / "skill-audit.json"
-        self._lock = threading.RLock()
+        self._lock = _REGISTRY_LOCK
         self._skills: dict[str, Skill] = {}
 
     def register(self, skill: Skill) -> None:
@@ -126,7 +130,7 @@ class SkillRegistry:
     @staticmethod
     def _atomic_write(path: Path, value: Any) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f".{path.name}.tmp")
+        temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
         temporary.write_text(json.dumps(value, indent=2, ensure_ascii=False), encoding="utf-8")
         temporary.replace(path)
 

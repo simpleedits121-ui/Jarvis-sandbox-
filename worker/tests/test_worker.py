@@ -146,6 +146,63 @@ def test_skill_management_api_lists_and_disables_registered_skill():
     restored = client.put("/api/v1/skills/create_text_file/state", json={"enabled": True})
     assert restored.status_code == 200
 
+def test_end_to_end_local_model_skill_swarm_region_geometry_and_project(monkeypatch):
+    import json
+    from jarvis_worker import agent
+    from jarvis_worker.main import APP_ROOT, PROJECTS, SWARM
+
+    agent.save_config(APP_ROOT, {
+        "local_base_url": "http://127.0.0.1:8080/v1", "local_model": "test-adapter",
+    })
+    async def test_model(_base, _model, _key, _messages):
+        return json.dumps({
+            "reply": "I planned the workshop blockout.",
+            "actions": [{"tool": "create_spatial_scene", "arguments": {
+                "name": "integrated_workshop", "description": "A compact workshop",
+                "objects": [{"name": "Workbench", "type": "cube", "position": [1, 0, 1],
+                             "size": [1, 0.5, 0.6], "color": [0.4, 0.25, 0.1, 1]}],
+            }}],
+        })
+    monkeypatch.setattr(agent, "call_model", test_model)
+
+    response = client.post("/api/v1/agent/chat", json={
+        "message": "Create a small workshop scene with one workbench"
+    })
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    workflow = payload["workflow"]
+    assert payload["provider"] == "local"
+    assert workflow["status"] == "completed"
+    assert workflow["swarm_status"] == "review"
+    assert workflow["reasoning_available"] is False
+    assert workflow["artifact"]["filename"].endswith(".glb")
+    assert workflow["artifact"]["size"] > 20
+
+    project = PROJECTS.get(workflow["project_id"])
+    assert project and project["version"] == 1 and project["status"] == "completed"
+    region_id = next(item["result"]["region_id"] for item in payload["actions"]
+                     if item.get("result", {}).get("type") == "spatial_scene")
+    region = next(item for item in SWARM.list_region_work() if item["region_id"] == region_id)
+    assert region["status"] == "complete" and region["progress"] == 100
+    assert not any(item["region_id"] == region_id for item in SWARM.region_leases())
+    downloaded = client.get(f"/api/v1/projects/{workflow['project_id']}/artifact")
+    assert downloaded.status_code == 200 and downloaded.content[:4] == b"glTF"
+    artifact_path = APP_ROOT / project["artifact"]["path"]
+    artifact_path.write_bytes(b"corrupt")
+    tampered = client.get(f"/api/v1/projects/{workflow['project_id']}/artifact")
+    assert tampered.status_code == 409
+
+def test_project_catalog_survives_restart_and_versions_updates(tmp_path):
+    from jarvis_worker.projects import ProjectCatalog
+
+    first = ProjectCatalog(tmp_path)
+    saved = first.save({"project_id": "project-1", "status": "incomplete", "goal": "Build"})
+    reopened = ProjectCatalog(tmp_path)
+    assert reopened.get("project-1")["version"] == 1
+    updated = reopened.save({"project_id": "project-1", "status": "completed", "goal": "Build"})
+    assert updated["version"] == 2
+    assert ProjectCatalog(tmp_path).list()[0]["status"] == "completed"
+
 
 def test_cpu_worker_creates_scene_package_without_model():
     response = client.post("/api/v1/agent/chat", json={

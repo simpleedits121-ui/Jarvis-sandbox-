@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import math
 import os
@@ -24,6 +25,14 @@ MAX_WORKSPACE_UPLOAD_BYTES = 100 * 1024 * 1024
 UPLOAD_CHUNK_BYTES = 1024 * 1024
 for folder in (APP_ROOT, UPLOADS, OUTPUTS, JOBS):
     folder.mkdir(parents=True, exist_ok=True)
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 HOST = os.environ.get("JARVIS_HOST", "127.0.0.1")
 PORT = int(os.environ.get("JARVIS_PORT", "8765"))
@@ -321,9 +330,12 @@ from .agent import (
     run_approved_action, probe_local_models, call_model, validate_local_model_url,
     build_skill_registry,
 )
+from .projects import ProjectCatalog
 
 class SkillStateRequest(BaseModel):
     enabled: bool
+
+PROJECTS = ProjectCatalog(APP_ROOT)
 
 @app.get("/api/v1/agent/config")
 def get_agent_config(authorization: str | None = Header(default=None)):
@@ -361,7 +373,111 @@ async def discover_agent_local_models(authorization: str | None = Header(default
 @app.post("/api/v1/agent/chat")
 async def agent_chat(req: AgentChatRequest, authorization: str | None = Header(default=None)):
     auth(authorization)
-    return await handle_chat(APP_ROOT, req, spatial_engine=SPATIAL)
+    lower = req.message.lower()
+    creation_request = (
+        any(word in lower for word in ("create", "build", "make", "generate"))
+        and any(word in lower for word in ("scene", "lab", "laboratory", "room", "environment", "studio", "workshop"))
+    )
+    if not creation_request:
+        return await handle_chat(APP_ROOT, req, spatial_engine=SPATIAL)
+
+    task = SWARM.create_task(req.message)
+    result = await handle_chat(
+        APP_ROOT, req, spatial_engine=SPATIAL, swarm_runtime=SWARM,
+        task_id=task["task_id"],
+    )
+    coordination_error = None
+    try:
+        coordinated = SWARM.run_task(task["task_id"])
+    except Exception as exc:
+        coordinated = SWARM.get_task(task["task_id"]) or task
+        coordination_error = type(exc).__name__
+
+    spatial_action = next((action.get("result") for action in result.get("actions", [])
+                           if isinstance(action, dict) and isinstance(action.get("result"), dict)
+                           and action["result"].get("type") == "spatial_scene"), None)
+    artifact = None
+    validation_error = None
+    if isinstance(spatial_action, dict):
+        relative = spatial_action.get("glb_path", "")
+        candidate = (APP_ROOT / str(relative)).resolve()
+        if APP_ROOT not in candidate.parents or not candidate.is_file():
+            validation_error = "Generated GLB is missing or outside the project workspace"
+        else:
+            header = candidate.read_bytes()[:12]
+            if (len(header) != 12 or header[:4] != b"glTF"
+                    or int.from_bytes(header[4:8], "little") != 2
+                    or int.from_bytes(header[8:12], "little") != candidate.stat().st_size):
+                validation_error = "Generated GLB failed structural validation"
+            else:
+                artifact = {
+                    "filename": candidate.name, "path": str(candidate.relative_to(APP_ROOT)),
+                    "size": candidate.stat().st_size,
+                    "sha256": sha256_file(candidate),
+                }
+    else:
+        validation_error = "No spatial geometry skill produced a GLB artifact"
+
+    status = "completed" if artifact and coordinated.get("status") == "review" else "incomplete"
+    project = PROJECTS.save({
+        "project_id": task["task_id"], "goal": req.message,
+        "status": status, "reasoning_mode": "local_model" if result.get("provider") == "local" else "deterministic_fallback",
+        "swarm_status": coordinated.get("status", "unknown"),
+        "reasoning_available": bool(coordinated.get("reasoning_available", False)),
+        "artifact": artifact, "validation_error": validation_error,
+        "coordination_error": coordination_error,
+        "created_at": int(time.time()),
+    })
+    if artifact:
+        SWARM.record_world_fact(
+            "geometry", "artifact",
+            f"Project {project['project_id']} exported and structurally validated {artifact['filename']} ({artifact['size']} bytes)",
+            task_id=task["task_id"], entity_id=spatial_action.get("region_id"),
+        )
+    result["workflow"] = {
+        "project_id": project["project_id"], "status": status,
+        "task_id": task["task_id"], "swarm_status": coordinated.get("status", "unknown"),
+        "reasoning_available": project["reasoning_available"],
+        "artifact": artifact, "validation_error": validation_error,
+        "coordination_error": coordination_error,
+        "note": "Swarm specialist reports are coordination/checklist work. Geometry was executed by the registered Spatial Forge skill under a persisted region lease.",
+    }
+    result.setdefault("worker_trace", []).extend([
+        f"Swarm task: {coordinated.get('status', 'unknown')}",
+        f"Project persistence: {project['project_id']} v{project['version']}",
+        f"Artifact validation: {'passed' if artifact else 'failed'}",
+    ])
+    return result
+
+@app.get("/api/v1/projects")
+def list_projects(limit: int = 50, authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        return {"projects": PROJECTS.list(limit)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+@app.get("/api/v1/projects/{project_id}")
+def get_project(project_id: str, authorization: str | None = Header(default=None)):
+    auth(authorization)
+    project = PROJECTS.get(project_id)
+    if not project:
+        raise HTTPException(404, "Project not found.")
+    return project
+
+@app.get("/api/v1/projects/{project_id}/artifact")
+def download_project_artifact(project_id: str, authorization: str | None = Header(default=None)):
+    auth(authorization)
+    project = PROJECTS.get(project_id)
+    artifact = project.get("artifact") if project else None
+    if not isinstance(artifact, dict):
+        raise HTTPException(404, "Project artifact not found.")
+    target = (APP_ROOT / str(artifact.get("path", ""))).resolve()
+    if APP_ROOT not in target.parents or not target.is_file():
+        raise HTTPException(404, "Project artifact not found.")
+    if target.stat().st_size != artifact.get("size") or sha256_file(target) != artifact.get("sha256"):
+        raise HTTPException(409, "Project artifact integrity check failed.")
+    return FileResponse(target, filename=target.name, media_type="model/gltf-binary")
 
 @app.get("/api/v1/skills")
 def list_skills(authorization: str | None = Header(default=None)):

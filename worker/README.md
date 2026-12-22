@@ -50,6 +50,10 @@ This project does not bundle model weights or claim a GGUF runtime is already in
 
 Remote model fallback is disabled in this distribution. The worker calls only the configured local OpenAI-compatible endpoint. If that endpoint is unavailable, deterministic local workers remain available for the built-in scene recipe. The settings API ignores remote endpoint and key fields and does not persist or return remote credentials.
 
+Scene requests through Agent create a persistent swarm task. The registered Spatial Forge skill claims a task-scoped geometry region, builds the scene, exports and structurally validates a GLB, records region progress, and releases the lease. The worker stores a versioned project record with artifact hash. The end-to-end test uses a mocked OpenAI-compatible adapter; it does not verify neural inference or a device-specific GGUF model.
+
+Skill endpoints: `GET /api/v1/skills` lists the built-in trusted handlers and schemas; `PUT /api/v1/skills/{skill_id}/state` persists enable/disable state. Project endpoints: `GET /api/v1/projects`, `GET /api/v1/projects/{project_id}`, and `GET /api/v1/projects/{project_id}/artifact`.
+
 ## Blender / Android limitation
 
 The local workers generate a real OBJ geometry preview and a deterministic Blender Python script. If a `blender` command-line executable is installed in Termux, the worker can run the script after explicit approval. The Android Blender app is a separate Android application sandbox: Termux cannot silently access its embedded Python or control its UI unless that specific Blender build exposes an automation interface. On Android builds without that interface, import `scene_preview.obj` in Blender and use `scene.py` only if the app supports its Scripting workspace. A `.blend` file is created only when Blender actually executes the script.

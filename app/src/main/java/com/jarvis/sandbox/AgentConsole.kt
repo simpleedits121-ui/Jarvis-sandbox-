@@ -276,14 +276,25 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
                     }
                     val fallbackErrors = json.optJSONArray("fallback_errors")
                     val traceArray = json.optJSONArray("worker_trace")
+                    val workflow = json.optJSONObject("workflow")
                     trace = buildString {
                         if (traceArray != null) for (i in 0 until traceArray.length()) append("• ").append(traceArray.optString(i)).append('\n')
+                        if (workflow != null) {
+                            append("• Project ").append(workflow.optString("project_id"))
+                                .append(" • ").append(workflow.optString("status"))
+                                .append(" • swarm ").append(workflow.optString("swarm_status")).append('\n')
+                        }
                         if (fallbackErrors != null && fallbackErrors.length() > 0) {
                             append("Provider fallback details:\n")
                             for (i in 0 until fallbackErrors.length()) append("• ").append(fallbackErrors.optString(i)).append('\n')
                         }
                     }.ifBlank { "Task routed through $provider." }
-                    appendMessage(AgentChatLine("assistant", reply + if (actionLines.isNotEmpty()) "\n\nWorker results:\n" + actionLines.joinToString("\n") else ""))
+                    val workflowSummary = if (workflow == null) "" else
+                        "\n\nProject ${workflow.optString("project_id")} • ${workflow.optString("status")}" +
+                            workflow.optJSONObject("artifact")?.let { "\nGLB: ${it.optString("filename")}" }.orEmpty()
+                    appendMessage(AgentChatLine("assistant", reply +
+                        (if (actionLines.isNotEmpty()) "\n\nWorker results:\n" + actionLines.joinToString("\n") else "") +
+                        workflowSummary))
                     refreshApprovals()
                 }.onFailure {
                     appendMessage(AgentChatLine("assistant", "I couldn't reach the local worker: ${it.message}. Start worker/run_termux.sh in Termux and retry."))

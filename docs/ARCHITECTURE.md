@@ -16,7 +16,8 @@
 4. Model returns a JSON plan using the fixed tool allow-list.
 5. Worker validates arguments and invokes local tools.
 6. Destructive operations create approval records; the app displays Approve / Reject controls.
-7. Scene tasks delegate to CPU workers and create a project folder with OBJ, MTL, JSON spec and Blender Python script.
+7. Scene requests create a persisted swarm task before planning. The Spatial Forge skill claims a task-scoped region, constructs bounded primitives, validates and exports a GLB, then records region completion and releases the lease.
+8. The worker runs the dependency-ordered swarm coordination pass, records a project version with artifact provenance, and returns the project/task IDs to the Android Agent screen.
 
 ## Safety boundaries
 
@@ -27,11 +28,15 @@
 - Local model URLs are restricted to localhost/loopback, redirects are disabled, and inference responses are capped at 1 MiB before parsing.
 - Model settings are stored under Termux private home (`~/.config/jarvis-sandbox/agent-settings.json`) with owner-only permissions; remote credentials are not used or returned by this local-only distribution.
 - Workspace uploads are copied in bounded chunks to a temporary file and atomically replace the destination only after the configured byte limit is satisfied.
+- Model actions execute only through registered, schema-checked skills with permission grants. Skill activation is persisted; destructive tools can only create approval requests.
 
 ## Current limits
 
 - No GGUF weights or inference binary are bundled. A local OpenAI-compatible inference server must be installed separately to activate the local model brain.
 - Remote inference is disabled in this distribution. A local OpenAI-compatible GGUF server is optional and is not bundled.
+- The end-to-end test uses a clearly identified mocked OpenAI-compatible test adapter; no local GGUF model or inference binary is present in this environment, so actual model weights and device inference speed have not been verified here.
+- Swarm specialist reports are currently deterministic coordination/checklist outputs. The Spatial Forge geometry skill performs the real scene construction under a region lease; planner, vision, research, security and recovery roles do not yet run independent model-backed tool loops.
+- Model response streaming to the Android UI, background workflow jobs, authenticated user identities beyond the optional shared worker token, and request rate limiting are not implemented.
 - Procedural scene workers currently create a starter room/lab and mannequin placeholder. They do not reconstruct a real person from a selfie, produce a professional humanoid rig or guarantee cinematic-quality rendering.
 - Android Blender may not expose its embedded Python to Termux. If no Blender CLI is available, the worker exports an OBJ preview and a Blender Python script for an app that supports importing/running them.
 

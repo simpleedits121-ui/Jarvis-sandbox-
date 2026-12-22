@@ -115,6 +115,8 @@ After a GLB export, Spatial Forge can load the saved file into an interactive Fi
 
 The Agent Console can query the configured OpenAI-compatible local inference server's `/models` endpoint, display discovered model IDs and let the user select one before saving settings. Discovery has a short timeout and never falls back to a cloud provider; an unavailable server is reported explicitly.
 
+Model traffic is restricted to `localhost`, `127.0.0.1`, or `::1`; redirects are disabled and response size is bounded. The worker implements the OpenAI-compatible chat protocol used by llama.cpp servers, but this repository does not bundle llama.cpp or model weights. Actual GGUF inference depends on installing a compatible local server and a model that fits the device.
+
 
 ## Hybrid local-model NanoSwarm supervisor
 
@@ -135,3 +137,9 @@ Agent chat scene requests now create both the companion Blender project package 
 
 
 When a local reasoning model is configured, it may provide a bounded custom object layout (up to 32 validated primitive objects with position, size and base colour). The worker validates every value before mutating the scene. If the model is unavailable or omits a layout, the deterministic room/lab/workshop/bedroom preset remains available.
+
+## Current integrated delivery
+
+Agent scene requests create a persistent swarm task, invoke the registered Spatial Forge skill, claim a task-scoped geometry region, build editable primitive geometry, validate and export a GLB, release the region, run the bounded coordination graph, and save a versioned project record with artifact hash and status. The Agent screen displays the project and swarm result. Trusted built-in skills expose input schemas and permission requirements; activation state and bounded audit history persist on the worker.
+
+Use `GET /api/v1/skills`, `PUT /api/v1/skills/{skill_id}/state`, `GET /api/v1/projects`, `GET /api/v1/projects/{project_id}`, and `GET /api/v1/projects/{project_id}/artifact` to inspect that state. The full evidence and limits are in [docs/DELIVERY_STATUS.md](docs/DELIVERY_STATUS.md).

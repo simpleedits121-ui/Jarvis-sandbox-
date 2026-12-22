@@ -251,7 +251,8 @@ def run_approved_action(root: Path, action: str, args: dict[str, Any]) -> dict[s
 
 def build_spatial_scene(root: Path, name: str, description: str,
                         spatial_engine: SpatialEngine | None = None,
-                        objects: Any = None) -> dict[str, Any]:
+                        objects: Any = None, swarm_runtime: Any = None,
+                        task_id: str | None = None) -> dict[str, Any]:
     """Create an editable, offline primitive scene and export it as GLB."""
     engine = spatial_engine or SpatialEngine(root)
     safe_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(name or "jarvis_scene")).strip("_")[:48] or "jarvis_scene"
@@ -400,35 +401,98 @@ def build_spatial_scene(root: Path, name: str, description: str,
     if len(current) + len(specs) > 512:
         raise ValueError(f"Scene needs {len(specs)} free object slots; only {512-len(current)} remain")
 
-    created = []
-    for object_name, kind, position, size, color in specs:
-        parameters = {"radius": size} if kind == "sphere" else {"size": size}
-        obj = engine.operation({
-            "operation": "create_primitive", "type": kind,
-            "name": f"{safe_name}_{object_name}"[:64], "parameters": parameters,
-            "transform": {"position": position, "rotation": [0,0,0]},
-            "region": preset, "worker": "local_scene_builder",
-        })
-        engine.operation({
-            "operation": "assign_material", "object_id": obj["id"],
-            "material": {"base_color": list(color), "roughness": 0.58},
-            "worker": "local_material_worker",
-        })
-        created.append(obj)
+    region_id = None
+    lease_id = None
+    if swarm_runtime is not None:
+        task_id = task_id or str(uuid.uuid4())
+        region_id = f"scene/{task_id}"
+        claim = swarm_runtime.acquire_region_lease(
+            "geometry", region_id,
+            {"min": [-50.0, -10.0, -50.0], "max": [50.0, 50.0, 50.0]},
+            task_id=task_id, ttl_seconds=300,
+        )
+        if not claim.get("acquired"):
+            raise ValueError("Scene construction could not claim its spatial region")
+        lease_id = claim["lease"]["lease_id"]
+        claimed = swarm_runtime.update_region_progress(
+            "geometry", region_id, lease_id, "claimed", 0, "Scene geometry region assigned"
+        )
+        if not claimed.get("updated"):
+            swarm_runtime.release_region_lease("geometry", region_id, lease_id)
+            raise ValueError("Scene region progress could not be initialized")
 
-    scene = engine.snapshot()["scene"]
-    output = root / "outputs" / "jarvis_spatial_scene.glb"
-    report = export_scene(scene, output)
+    try:
+        if swarm_runtime is not None:
+            building = swarm_runtime.update_region_progress(
+                "geometry", region_id, lease_id, "building", 1,
+                "Geometry skill started bounded primitive construction",
+            )
+            if not building.get("updated"):
+                raise ValueError("Scene region lease expired before construction")
+
+        created = []
+        for object_name, kind, position, size, color in specs:
+            parameters = {"radius": size} if kind == "sphere" else {"size": size}
+            worker = "geometry" if swarm_runtime is not None else "local_scene_builder"
+            obj = engine.operation({
+                "operation": "create_primitive", "type": kind,
+                "name": f"{safe_name}_{object_name}"[:64], "parameters": parameters,
+                "transform": {"position": position, "rotation": [0,0,0]},
+                "region": region_id or preset, "worker": worker,
+            })
+            engine.operation({
+                "operation": "assign_material", "object_id": obj["id"],
+                "material": {"base_color": list(color), "roughness": 0.58},
+                "worker": "appearance" if swarm_runtime is not None else "local_material_worker",
+            })
+            created.append(obj)
+
+        scene = engine.snapshot()["scene"]
+        artifact_suffix = re.sub(r"[^A-Za-z0-9_-]", "", task_id or "")[:48]
+        filename = f"jarvis_spatial_scene_{artifact_suffix}.glb" if artifact_suffix else "jarvis_spatial_scene.glb"
+        output = root / "outputs" / filename
+        report = export_scene(scene, output)
+        header = output.read_bytes()[:12]
+        if (len(header) != 12 or header[:4] != b"glTF"
+                or int.from_bytes(header[4:8], "little") != 2
+                or int.from_bytes(header[8:12], "little") != output.stat().st_size):
+            raise ValueError("GLB export failed structural validation")
+        if swarm_runtime is not None:
+            ready = swarm_runtime.update_region_progress(
+                "geometry", region_id, lease_id, "ready", 100,
+                f"Validated GLB export with {report['objects']} objects",
+            )
+            if not ready.get("updated"):
+                raise ValueError("Scene region could not record validated geometry")
+            complete = swarm_runtime.update_region_progress(
+                "geometry", region_id, lease_id, "complete", 100,
+                "Editable scene and GLB passed structural validation",
+            )
+            if not complete.get("updated"):
+                raise ValueError("Scene region completion could not be persisted")
+    except Exception:
+        if swarm_runtime is not None and lease_id:
+            swarm_runtime.update_region_progress(
+                "geometry", region_id, lease_id, "blocked", 1,
+                "Scene construction or export validation failed; retry may rebuild the region",
+            )
+        raise
+    finally:
+        if swarm_runtime is not None and lease_id:
+            swarm_runtime.release_region_lease("geometry", region_id, lease_id)
     return {
         "type": "spatial_scene", "preset": preset, "name": safe_name,
         "created_objects": len(created), "total_objects": len(scene.get("objects", [])),
-        "glb_path": str(output.relative_to(root)), "download": "/api/v1/spatial/export/glb",
+        "region_id": region_id, "region_status": "complete" if region_id else "unleased_local_build",
+        "glb_path": str(output.relative_to(root)), "filename": output.name,
+        "download": f"/api/v1/projects/{task_id}/artifact" if task_id else "/api/v1/spatial/export/glb",
         "export": report, "note": "Editable local primitive scene. Procedural blockout only; not photoreal image reconstruction.",
     }
 
 
 def _execute_tool_impl(root: Path, tool: str, args: dict[str, Any],
-                       spatial_engine: SpatialEngine | None = None) -> dict[str, Any]:
+                       spatial_engine: SpatialEngine | None = None,
+                       swarm_runtime: Any = None, task_id: str | None = None) -> dict[str, Any]:
     if tool == "list_workspace":
         rows = []
         for p in sorted(root.iterdir(), key=lambda x: x.name.lower()):
@@ -460,7 +524,8 @@ def _execute_tool_impl(root: Path, tool: str, args: dict[str, Any],
     if tool == "create_spatial_scene":
         name = str(args.get("name") or "jarvis_scene")
         description = str(args.get("description") or "A stylized cinematic room")[:1000]
-        result = build_spatial_scene(root, name, description, spatial_engine, args.get("objects"))
+        result = build_spatial_scene(root, name, description, spatial_engine, args.get("objects"),
+                                     swarm_runtime, task_id)
         return {"ok": True, "result": result}
     if tool == "delete_file":
         target = safe_workspace_path(root, str(args.get("name", "")))
@@ -475,7 +540,8 @@ def _execute_tool_impl(root: Path, tool: str, args: dict[str, Any],
     return {"ok": False, "result": f"Tool not allowed: {tool}"}
 
 
-def build_skill_registry(root: Path, spatial_engine: SpatialEngine | None = None) -> SkillRegistry:
+def build_skill_registry(root: Path, spatial_engine: SpatialEngine | None = None,
+                         swarm_runtime: Any = None, task_id: str | None = None) -> SkillRegistry:
     registry = SkillRegistry(root)
     output_schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
 
@@ -489,7 +555,7 @@ def build_skill_registry(root: Path, spatial_engine: SpatialEngine | None = None
             required_permissions=(permission,), timeout_seconds=timeout,
             documentation=f"Built-in local skill {skill_id}; runs only its registered JARVIS handler.",
             handler=lambda arguments, skill_id=skill_id: _execute_tool_impl(
-                root, skill_id, arguments, spatial_engine
+                root, skill_id, arguments, spatial_engine, swarm_runtime, task_id
             ),
         ))
 
@@ -519,13 +585,15 @@ AGENT_SKILL_PERMISSIONS = {
 
 
 def execute_tool(root: Path, tool: str, args: dict[str, Any],
-                 spatial_engine: SpatialEngine | None = None) -> dict[str, Any]:
-    return build_skill_registry(root, spatial_engine).execute(
+                 spatial_engine: SpatialEngine | None = None, swarm_runtime: Any = None,
+                 task_id: str | None = None) -> dict[str, Any]:
+    return build_skill_registry(root, spatial_engine, swarm_runtime, task_id).execute(
         tool, args, AGENT_SKILL_PERMISSIONS
     )
 
 
-def deterministic_fallback(root: Path, message: str, spatial_engine: SpatialEngine | None = None) -> dict[str, Any]:
+def deterministic_fallback(root: Path, message: str, spatial_engine: SpatialEngine | None = None,
+                           swarm_runtime: Any = None, task_id: str | None = None) -> dict[str, Any]:
     lower = message.lower()
     if any(x in lower for x in ("create", "build", "make", "generate")) and any(
         x in lower for x in ("scene", "lab", "laboratory", "room", "environment", "studio", "workshop")
@@ -533,7 +601,8 @@ def deterministic_fallback(root: Path, message: str, spatial_engine: SpatialEngi
         name_match = re.search(r"(?:named|called)\s+([a-zA-Z0-9_-]+)", message, re.IGNORECASE)
         name = name_match.group(1) if name_match else "jarvis_scene"
         result = execute_tool(root, "create_blender_scene", {"name": name, "description": message})
-        spatial_result = execute_tool(root, "create_spatial_scene", {"name": name, "description": message}, spatial_engine)
+        spatial_result = execute_tool(root, "create_spatial_scene", {"name": name, "description": message},
+                                      spatial_engine, swarm_runtime, task_id)
         return {"reply": "I built a local editable Spatial Forge blockout and a companion Blender project package. The GLB can be previewed in Filament and placed in Immersive AR. This is a procedural starter environment, not photoreal image reconstruction.",
                 "provider": "local_worker_fallback", "actions": [result, spatial_result],
                 "worker_trace": ["Director: decomposed scene request", "Geometry Worker: created primitive layout",
@@ -547,7 +616,8 @@ def deterministic_fallback(root: Path, message: str, spatial_engine: SpatialEngi
             "worker_trace": ["Local model: unavailable or not configured", "Remote model: unavailable or not configured", "Safe deterministic workers: ready"]}
 
 
-async def handle_chat(root: Path, request: AgentChatRequest, spatial_engine: SpatialEngine | None = None) -> dict[str, Any]:
+async def handle_chat(root: Path, request: AgentChatRequest, spatial_engine: SpatialEngine | None = None,
+                      swarm_runtime: Any = None, task_id: str | None = None) -> dict[str, Any]:
     config = load_config(root)
     messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
     for item in request.history[-16:]:
@@ -575,7 +645,7 @@ async def handle_chat(root: Path, request: AgentChatRequest, spatial_engine: Spa
                     continue
                 tool = str(action.get("tool", ""))
                 args = action.get("arguments") if isinstance(action.get("arguments"), dict) else {}
-                result = execute_tool(root, tool, args, spatial_engine)
+                result = execute_tool(root, tool, args, spatial_engine, swarm_runtime, task_id)
                 results.append(result)
                 if result.get("pending_approval"):
                     traces.append(f"Approval Worker: waiting for approval for {tool}")
@@ -589,14 +659,15 @@ async def handle_chat(root: Path, request: AgentChatRequest, spatial_engine: Spa
             )
             if scene_request and not has_spatial_scene:
                 result = execute_tool(root, "create_spatial_scene",
-                                       {"name": "jarvis_scene", "description": request.message}, spatial_engine)
+                                       {"name": "jarvis_scene", "description": request.message},
+                                       spatial_engine, swarm_runtime, task_id)
                 results.append(result)
                 traces.append("Spatial Forge: created editable local GLB")
             return {"reply": str(plan.get("reply") or "Task processed."), "provider": provider,
                     "actions": results, "worker_trace": traces, "fallback_errors": errors}
         except Exception as exc:
             errors.append(f"{provider}: {type(exc).__name__}: {str(exc)[:300]}")
-    fallback = deterministic_fallback(root, request.message, spatial_engine)
+    fallback = deterministic_fallback(root, request.message, spatial_engine, swarm_runtime, task_id)
     fallback["fallback_errors"] = errors
     return fallback
 
