@@ -1989,6 +1989,15 @@ def test_swarm_region_build_checks_rotated_primitive_extent_before_commit():
     assert response.status_code == 400
     assert "geometry must fit" in response.json()["detail"]
     assert len(client.get("/api/v1/spatial/scene").json()["scene"]["objects"]) == before
+    accepted = client.post("/api/v1/swarm/regions/build", json={
+        "agent_id": "geometry", "region_id": "primitive-extent",
+        "lease_id": lease["lease_id"], "operations": [{
+            "operation": "create_primitive", "type": "cube",
+            "parameters": {"size": [1, 1, 1]},
+            "transform": {"position": [2600002, 5, 5], "rotation": [0, 0, 45]}
+        }]
+    })
+    assert accepted.status_code == 200
 
 
 def test_swarm_region_build_checks_terrain_height_range():
