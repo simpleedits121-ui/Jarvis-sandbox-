@@ -57,7 +57,7 @@ The Android app now includes a **Swarm** tab alongside the existing Agent consol
 - `GET /api/v1/swarm/agents` — list the registered agents
 - `GET /api/v1/swarm/tasks` — view the task board
 - `POST /api/v1/swarm/tasks` — create a coordinated task
-- `POST /api/v1/swarm/tasks/{task_id}/run` — run the offline coordination pass
+- `POST /api/v1/swarm/tasks/{task_id}/run` — run the bounded coordination graph with optional local-model review
 
 The dashboard shows agent roles, task status and coordinator reports. Local GGUF inference is available when a compatible server and model are configured, and the Agent screen discovers model IDs and available resource metadata. Image understanding, Blender scene telemetry, production mesh/rig generation, and model-backed execution by every specialist remain unavailable. Cloud model fallback is disabled; configure a local OpenAI-compatible GGUF server.
 
@@ -95,7 +95,7 @@ The touch-first desktop supports bounded on-demand application windows. The **Ap
 
 ## NanoSwarm parallel execution
 
-Independent specialists now execute concurrently. The batch endpoint `POST /api/v1/swarm/tasks/run-batch` accepts up to five queued task IDs, runs at most two tasks simultaneously, and shares a four-worker semaphore across all agent work. The supervisor runs after its task's specialists complete. Offline coordination is still deterministic: it does not claim neural reasoning, image understanding or autonomous mesh generation.
+Independent ready tasks execute concurrently under a shared resource-aware agent budget. The batch endpoint `POST /api/v1/swarm/tasks/run-batch` accepts up to five task IDs and limits active task and agent work to one or two based on available memory, CPU load and thermal telemetry. The supervisor runs after its task's specialists complete and can review their reports with the configured local model. Other non-spatial specialists use deterministic coordination; this does not provide image understanding or autonomous general-purpose mesh generation.
 
 ## Spatial Forge GLB export
 
