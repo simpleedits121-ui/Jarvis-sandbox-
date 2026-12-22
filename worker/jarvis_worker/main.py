@@ -42,7 +42,6 @@ OUTPUTS = APP_ROOT / "outputs"
 JOBS = APP_ROOT / "jobs"
 MAX_WORKSPACE_UPLOAD_BYTES = 100 * 1024 * 1024
 UPLOAD_CHUNK_BYTES = 1024 * 1024
-MAX_AGENT_TASK_RECORDS = 1000
 for folder in (APP_ROOT, UPLOADS, OUTPUTS, JOBS):
     folder.mkdir(parents=True, exist_ok=True)
 
@@ -90,6 +89,12 @@ _rate_events: dict[tuple[str, str, str], deque[float]] = {}
 @app.middleware("http")
 async def enforce_expensive_route_limits(request, call_next):
     policy = RATE_LIMITS.get((request.method, request.url.path))
+    if (policy is None and request.method == "POST"
+            and re.fullmatch(r"/api/v1/agent/tasks/[0-9a-fA-F-]{36}/run", request.url.path)):
+        policy = (6, 60)
+    if (policy is None and request.method == "POST"
+            and re.fullmatch(r"/api/v1/agent/tasks/[0-9a-fA-F-]{36}/retry", request.url.path)):
+        policy = (3, 60)
     if policy is None:
         return await call_next(request)
     limit, window_seconds = policy
@@ -123,7 +128,6 @@ async def enforce_expensive_route_limits(request, call_next):
     return await call_next(request)
 
 agent_tasks: dict[str, dict[str, Any]] = {}
-_agent_tasks_lock = threading.Lock()
 three_d_jobs: dict[str, dict[str, Any]] = {}
 for saved_job in JOBS.glob("3d-*.json"):
     try:
@@ -284,20 +288,12 @@ def run_workspace_command(req: CommandRequest, authorization: str | None = Heade
 @app.post("/api/v1/agent/tasks")
 def create_agent_task(req: AgentRequest, authorization: str | None = Header(default=None)):
     auth(authorization)
-    with _agent_tasks_lock:
-        try:
-            task_record_count = sum(1 for _ in JOBS.glob("agent-*.json"))
-        except OSError:
-            raise HTTPException(503, "Task storage is unavailable.")
-        if task_record_count >= MAX_AGENT_TASK_RECORDS:
-            raise HTTPException(503, "Agent task storage is full; remove archived task records before creating more.")
-        task_id = str(uuid.uuid4())
-        row = {"task_id": task_id, "task": req.task, "status": "queued",
-               "created_at": int(time.time()),
-               "note": "Task recorded. Connect an OpenAI-compatible model endpoint to enable AI planning."}
-        atomic_write_json(JOBS / f"agent-{task_id}.json", row)
-        agent_tasks[task_id] = row
-    return row
+    try:
+        task = SWARM.create_task(req.task)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(503 if isinstance(exc, RuntimeError) else 400, str(exc))
+    return {**task, "task": task["goal"],
+            "note": f"Persistent swarm task created. Run it at /api/v1/agent/tasks/{task['task_id']}/run."}
 
 def load_agent_task(task_id: str) -> dict[str, Any] | None:
     """Reload one persisted task after a worker restart without trusting path input."""
@@ -335,6 +331,9 @@ def load_agent_task(task_id: str) -> dict[str, Any] | None:
 @app.get("/api/v1/agent/tasks/{task_id}")
 def get_agent_task(task_id: str, authorization: str | None = Header(default=None)):
     auth(authorization)
+    coordinated = SWARM.get_task(task_id)
+    if coordinated is not None:
+        return {**coordinated, "task": coordinated.get("goal", "")}
     if task_id not in agent_tasks:
         restored = load_agent_task(task_id)
         if restored is not None:
@@ -342,6 +341,26 @@ def get_agent_task(task_id: str, authorization: str | None = Header(default=None
     if task_id not in agent_tasks:
         raise HTTPException(404, "Task not found.")
     return agent_tasks[task_id]
+
+@app.post("/api/v1/agent/tasks/{task_id}/run")
+def run_agent_task(task_id: str, authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        return SWARM.run_task(task_id)
+    except KeyError:
+        raise HTTPException(404, "Task not found.")
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(409, str(exc))
+
+@app.post("/api/v1/agent/tasks/{task_id}/retry")
+def retry_agent_task(task_id: str, authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        return SWARM.retry_task(task_id)
+    except KeyError:
+        raise HTTPException(404, "Task not found.")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
 
 @app.get("/api/v1/3d/providers")
 def three_d_providers(authorization: str | None = Header(default=None)):

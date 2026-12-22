@@ -752,16 +752,34 @@ def test_local_model_probe_extracts_bounded_llama_cpp_metadata(monkeypatch):
 
 def test_agent_task_status_reloads_persisted_record_after_restart(monkeypatch):
     from jarvis_worker import main
+    from jarvis_worker.swarm.runtime import SwarmRuntime
 
     created = client.post("/api/v1/agent/tasks", json={"task": "Summarize this local project"})
     assert created.status_code == 200
     task_id = created.json()["task_id"]
-    assert list(main.JOBS.glob(f".agent-{task_id}.*.tmp")) == []
-    monkeypatch.delitem(main.agent_tasks, task_id)
+    monkeypatch.setattr(main, "SWARM", SwarmRuntime(main.APP_ROOT))
     restored = client.get(f"/api/v1/agent/tasks/{task_id}")
     assert restored.status_code == 200
     assert restored.json()["task"] == "Summarize this local project"
     assert restored.json()["status"] == "queued"
+
+
+def test_agent_task_endpoints_run_the_persisted_swarm_task():
+    from jarvis_worker.agent import save_config
+    from jarvis_worker.main import APP_ROOT
+
+    save_config(APP_ROOT, {"local_base_url": "http://127.0.0.1:8080/v1", "local_model": ""})
+    created = client.post("/api/v1/agent/tasks", json={"task": "Coordinate a bounded local scene review"})
+    assert created.status_code == 200
+    task_id = created.json()["task_id"]
+    assert len(created.json()["subtasks"]) >= 4
+    completed = client.post(f"/api/v1/agent/tasks/{task_id}/run")
+    assert completed.status_code == 200
+    assert completed.json()["status"] == "review"
+    current = client.get(f"/api/v1/agent/tasks/{task_id}")
+    assert current.status_code == 200
+    assert current.json()["status"] == "review"
+    assert current.json()["task"] == "Coordinate a bounded local scene review"
 
 
 def test_agent_task_reload_rejects_path_input_and_corrupt_records(tmp_path, monkeypatch):
@@ -801,15 +819,18 @@ def test_agent_task_reload_marks_interrupted_work_blocked(tmp_path, monkeypatch)
 
 def test_agent_task_creation_obeys_persistent_record_cap(tmp_path, monkeypatch):
     from jarvis_worker import main
+    from jarvis_worker.swarm import runtime as runtime_module
+    from jarvis_worker.swarm.runtime import SwarmRuntime
 
-    monkeypatch.setattr(main, "JOBS", tmp_path)
-    monkeypatch.setattr(main, "MAX_AGENT_TASK_RECORDS", 1)
+    runtime = SwarmRuntime(tmp_path)
+    monkeypatch.setattr(main, "SWARM", runtime)
+    monkeypatch.setattr(runtime_module, "MAX_PERSISTED_TASKS", 1)
     existing_id = "44444444-4444-4444-8444-444444444444"
-    (tmp_path / f"agent-{existing_id}.json").write_text("archived record")
+    runtime.store.save_task({"task_id": existing_id, "goal": "archived task"})
     response = client.post("/api/v1/agent/tasks", json={"task": "Create one more task"})
     assert response.status_code == 503
     assert "storage is full" in response.json()["detail"]
-    assert sorted(path.name for path in tmp_path.iterdir()) == [f"agent-{existing_id}.json"]
+    assert [row["task_id"] for row in runtime.store.list_tasks(100)] == [existing_id]
 
 
 def test_local_model_discovery_api_reports_unavailable_without_cloud_fallback(monkeypatch):

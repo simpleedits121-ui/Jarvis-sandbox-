@@ -13,6 +13,8 @@ from typing import Any, Awaitable, Callable, Iterator
 from .registry import AGENTS, get_agent, public_agents
 from .store import SwarmStore
 
+MAX_PERSISTED_TASKS = 1000
+
 
 class SwarmRuntime:
     """Bounded parallel worker runtime with an optional single-slot local-model supervisor."""
@@ -24,6 +26,7 @@ class SwarmRuntime:
         self.model_review = model_review
         self.agent_executor = agent_executor
         self._task_locks_guard = threading.Lock()
+        self._task_create_lock = threading.Lock()
         # Reference-count callers before they wait on a task lock. This lets us
         # discard idle locks without racing a second caller that is queued.
         self._task_locks: dict[str, tuple[threading.Lock, int]] = {}
@@ -291,11 +294,29 @@ class SwarmRuntime:
             self.store.set_agent_state(agent_id, target)
         return self.agent_lifecycle(agent_id)
 
-    def create_task(self, goal: str) -> dict[str, Any]:
+    def create_task(self, goal: str, task_id: str | None = None) -> dict[str, Any]:
         goal = goal.strip()
         if not 3 <= len(goal) <= 4000:
             raise ValueError("Task must contain 3 to 4000 characters")
-        task_id = str(uuid.uuid4())
+        if task_id is None:
+            task_id = str(uuid.uuid4())
+        else:
+            try:
+                task_id = str(uuid.UUID(task_id))
+            except (ValueError, TypeError, AttributeError):
+                raise ValueError("Task ID must be a UUID")
+        with self._task_create_lock:
+            if self.store.get_task(task_id) is not None:
+                raise ValueError("Task ID already exists")
+            try:
+                count = sum(1 for _ in self.store.tasks_dir.glob("*.json"))
+            except OSError:
+                raise RuntimeError("Task storage is unavailable")
+            if count >= MAX_PERSISTED_TASKS:
+                raise RuntimeError("Task storage is full; remove archived task records before creating more")
+            return self._create_task_locked(goal, task_id)
+
+    def _create_task_locked(self, goal: str, task_id: str) -> dict[str, Any]:
         lower = goal.lower()
         assigned = ["design", "geometry", "appearance", "supervisor", "quality"]
         if any(word in lower for word in ("reference", "image", "photo", "picture")):
