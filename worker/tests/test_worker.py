@@ -22,8 +22,8 @@ def test_expensive_route_rate_limit_returns_retry_after(monkeypatch):
 
     with main._rate_lock:
         main._rate_events.clear()
-    responses = [client.post("/api/v1/character/generate", json={}) for _ in range(4)]
-    assert all(response.status_code == 422 for response in responses[:3])
+    responses = [client.post("/api/v1/character/generate", json={"character": "unknown"}) for _ in range(4)]
+    assert all(response.status_code == 400 for response in responses[:3])
     assert responses[3].status_code == 429
     assert responses[3].headers["retry-after"].isdigit()
     with main._rate_lock:
