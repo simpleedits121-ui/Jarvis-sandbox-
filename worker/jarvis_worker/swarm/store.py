@@ -382,6 +382,8 @@ class SwarmStore:
                           and row.get("lease_id") == boundary["lease_id"]
                           and row.get("region_id") == boundary["region_id"]
                           and row.get("agent_id") == boundary["agent_id"]
+                          and (boundary.get("task_id") is None
+                               or row.get("task_id") == boundary.get("task_id"))
                           and isinstance(row.get("expires_at"), int)
                           and row["expires_at"] > now), None)
             if owner is None:
@@ -394,6 +396,8 @@ class SwarmStore:
             recipient_side = "min" if boundary["side"] == "max" else "max"
             neighbor = next((row for row in claims if isinstance(row, dict)
                              and row.get("agent_id") == boundary["recipient_agent_id"]
+                             and (boundary.get("task_id") is None
+                                  or row.get("task_id") == boundary.get("task_id"))
                              and isinstance(row.get("expires_at"), int)
                              and row["expires_at"] > now
                              and row.get("bounds", {}).get(recipient_side, [None] * 3)[axis_index]

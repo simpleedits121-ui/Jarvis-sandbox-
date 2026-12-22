@@ -1826,6 +1826,26 @@ def test_swarm_boundary_handoff_requires_face_adjacent_recipient_and_valid_span(
     assert good["published"] is True
 
 
+def test_swarm_boundary_handoff_cannot_cross_task_leases(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    producer = runtime.acquire_region_lease(
+        "geometry", "task-producer",
+        {"min": [0, 0, 0], "max": [10, 10, 10]}, "task-one", 30
+    )
+    runtime.acquire_region_lease(
+        "appearance", "task-neighbor",
+        {"min": [10, 0, 0], "max": [20, 10, 10]}, "task-two", 30
+    )
+    result = runtime.publish_boundary(
+        "geometry", "appearance", "task-producer", producer["lease"]["lease_id"],
+        "cross-task-edge", "x", "max", 10, [[0, 10], [0, 10]], {}, "task-one"
+    )
+    assert result["published"] is False
+    assert result["reason"] == "adjacent_recipient_region_lease_required"
+
+
 
 def test_swarm_concurrent_region_batches_have_single_atomic_winner(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
