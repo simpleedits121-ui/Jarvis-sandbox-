@@ -59,6 +59,7 @@ def test_android_gguf_launcher_checks_resources_and_binds_loopback(tmp_path):
     assert arguments[arguments.index("--host") + 1] == "127.0.0.1"
     assert arguments[arguments.index("--threads") + 1] == "4"
     assert arguments[arguments.index("--ctx-size") + 1] == "2048"
+    assert arguments[arguments.index("--poll") + 1] == "0"
     assert arguments[arguments.index("-m") + 1] == str(model)
 
     meminfo.write_text("MemAvailable: 1 kB\n", encoding="utf-8")
@@ -126,6 +127,7 @@ def test_local_model_endpoint_is_loopback_only():
 
 def test_openai_compatible_local_adapter_executes_request_and_bounds_response():
     import asyncio
+    import json
     from jarvis_worker.agent import call_model
 
     seen = []
@@ -143,6 +145,10 @@ def test_openai_compatible_local_adapter_executes_request_and_bounds_response():
     assert result == '{"reply":"Built it","actions":[]}'
     assert str(seen[0].url) == "http://127.0.0.1:8080/v1/chat/completions"
     assert b"qwen-local" in seen[0].content
+    request_payload = json.loads(seen[0].content)
+    assert request_payload["max_tokens"] == 512
+    assert request_payload["response_format"]["type"] == "json_schema"
+    assert request_payload["response_format"]["schema"]["required"] == ["reply", "actions"]
 
     class OversizedModelTransport(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request):
@@ -214,6 +220,8 @@ def test_end_to_end_local_model_skill_swarm_region_geometry_and_project(monkeypa
             }}],
         })
     monkeypatch.setattr(agent, "call_model", test_model)
+    # Keep this deterministic adapter test independent of any live server on the phone.
+    monkeypatch.setattr(SWARM, "model_review", None)
 
     response = client.post("/api/v1/agent/chat", json={
         "message": "Create a small workshop scene with one workbench"
@@ -260,6 +268,10 @@ def test_project_catalog_survives_restart_and_versions_updates(tmp_path):
 
 
 def test_cpu_worker_creates_scene_package_without_model():
+    from jarvis_worker.agent import save_config
+    from jarvis_worker.main import APP_ROOT
+
+    save_config(APP_ROOT, {"local_base_url": "", "local_model": ""})
     response = client.post("/api/v1/agent/chat", json={
         "message": "Create a small anime laboratory scene with a desk, chair and cinematic lighting"
     })

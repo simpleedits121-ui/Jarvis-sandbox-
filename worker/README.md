@@ -24,6 +24,7 @@ The Python virtual environment is kept under Termux's private home. Generated pr
 ## What is implemented
 
 - Local model router: supports a local OpenAI-compatible model endpoint. Remote model fallback is disabled.
+- Local model requests are bounded to 512 output tokens and request a JSON Schema constrained tool-plan response. The registry still validates every tool name, input schema, skill state and permission before execution.
 - Local CPU fallback: a built-in rule-based director can still create a procedural laboratory/room scene when no model endpoint is configured.
 - Specialized lightweight workers: geometry, materials, world layout, cinematography/animation plan and quality validation.
 - Scene outputs: `scene_preview.obj`, `scene_preview.mtl`, `scene_spec.json`, `scene.py`, and a README.
@@ -48,7 +49,7 @@ JARVIS_GGUF_MODEL="$HOME/models/qwen2.5-0.5b-instruct-q4_k_m.gguf" bash run_loca
 
 This uses the Qwen organization’s Qwen2.5 0.5B instruct Q4_K_M GGUF as a small starter model (Apache-2.0). The model download is about 491 MB and requires an internet connection; inference after download is local. A 0.5B model can follow simple instructions, but it is not strong enough for reliable complex planning or coding.
 
-The helper checks the model file, llama-server executable, context and thread settings, and available memory before starting the server. It binds only to `127.0.0.1`, defaults to a 2048 token context, at most four CPU threads and CPU inference. You can set `JARVIS_LLAMA_CONTEXT` (512–8192), `JARVIS_LLAMA_THREADS` (1–8), `JARVIS_LLAMA_PORT`, and `JARVIS_LLAMA_SERVER_BIN` for a compatible build. It requires available memory of at least 120% of the GGUF file size; this is a conservative preflight estimate, not a guarantee that a model will fit because context/KV cache and runtime overhead vary by architecture.
+The helper checks the model file, llama-server executable, context and thread settings, and available memory before starting the server. It binds only to `127.0.0.1`, defaults to a 2048 token context, at most four CPU threads and CPU inference, and disables llama.cpp busy polling to reduce idle CPU use. You can set `JARVIS_LLAMA_CONTEXT` (512–8192), `JARVIS_LLAMA_THREADS` (1–8), `JARVIS_LLAMA_PORT`, and `JARVIS_LLAMA_SERVER_BIN` for a compatible build. It requires available memory of at least 120% of the GGUF file size; this is a conservative preflight estimate, not a guarantee that a model will fit because context/KV cache and runtime overhead vary by architecture.
 
 Keep the server running, then in JARVIS Sandbox → Agent → Model settings set:
 

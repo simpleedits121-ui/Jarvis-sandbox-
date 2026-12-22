@@ -120,6 +120,26 @@ def _chat_url(base: str) -> str:
 
 
 MAX_MODEL_RESPONSE_BYTES = 1024 * 1024
+MODEL_RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "reply": {"type": "string", "maxLength": 4000},
+        "actions": {
+            "type": "array", "maxItems": 5,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "tool": {"type": "string", "maxLength": 80},
+                    "arguments": {"type": "object", "maxProperties": 16},
+                },
+                "required": ["tool", "arguments"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["reply", "actions"],
+    "additionalProperties": False,
+}
 
 
 def validate_local_model_url(base: str) -> str:
@@ -147,7 +167,11 @@ async def call_model(base: str, model: str, api_key: str, messages: list[dict[st
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    payload = {"model": model, "messages": messages, "temperature": 0.2}
+    payload = {
+        "model": model, "messages": messages, "temperature": 0.2,
+        "max_tokens": 512,
+        "response_format": {"type": "json_schema", "schema": MODEL_RESPONSE_SCHEMA},
+    }
     async with httpx.AsyncClient(
         timeout=httpx.Timeout(75.0, connect=8.0), follow_redirects=False, transport=transport
     ) as client:
