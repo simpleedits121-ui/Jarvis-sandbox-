@@ -11,6 +11,7 @@ import shutil
 import time
 import threading
 import uuid
+from uuid import UUID
 from pathlib import Path
 from typing import Any
 
@@ -275,9 +276,43 @@ def create_agent_task(req: AgentRequest, authorization: str | None = Header(defa
     (JOBS / f"agent-{task_id}.json").write_text(json.dumps(row, indent=2))
     return row
 
+def load_agent_task(task_id: str) -> dict[str, Any] | None:
+    """Reload one persisted task after a worker restart without trusting path input."""
+    try:
+        canonical_id = str(UUID(task_id))
+    except (ValueError, TypeError, AttributeError):
+        return None
+    path = JOBS / f"agent-{canonical_id}.json"
+    try:
+        row = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(row, dict) or row.get("task_id") != canonical_id:
+        return None
+    if not isinstance(row.get("task"), str) or not isinstance(row.get("created_at"), int):
+        return None
+    if row.get("status") not in {"queued", "running", "completed", "blocked", "failed"}:
+        return None
+    # This legacy endpoint records work but does not execute it. If a future
+    # version persisted an in-flight state, expose it as blocked after restart.
+    if row["status"] == "running":
+        row["status"] = "blocked"
+        row["note"] = "Worker restarted while this task was running; retry is required."
+        temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            temporary.write_text(json.dumps(row, indent=2), encoding="utf-8")
+            temporary.replace(path)
+        except OSError:
+            temporary.unlink(missing_ok=True)
+    return row
+
 @app.get("/api/v1/agent/tasks/{task_id}")
 def get_agent_task(task_id: str, authorization: str | None = Header(default=None)):
     auth(authorization)
+    if task_id not in agent_tasks:
+        restored = load_agent_task(task_id)
+        if restored is not None:
+            agent_tasks[task_id] = restored
     if task_id not in agent_tasks:
         raise HTTPException(404, "Task not found.")
     return agent_tasks[task_id]

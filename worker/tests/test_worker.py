@@ -732,6 +732,44 @@ def test_local_model_probe_extracts_bounded_llama_cpp_metadata(monkeypatch):
     assert found["model_metadata"][1] == {"id": "bad-metadata"}
 
 
+def test_agent_task_status_reloads_persisted_record_after_restart(monkeypatch):
+    from jarvis_worker import main
+
+    created = client.post("/api/v1/agent/tasks", json={"task": "Summarize this local project"})
+    assert created.status_code == 200
+    task_id = created.json()["task_id"]
+    monkeypatch.delitem(main.agent_tasks, task_id)
+    restored = client.get(f"/api/v1/agent/tasks/{task_id}")
+    assert restored.status_code == 200
+    assert restored.json()["task"] == "Summarize this local project"
+    assert restored.json()["status"] == "queued"
+
+
+def test_agent_task_reload_rejects_path_input_and_corrupt_records(tmp_path, monkeypatch):
+    from jarvis_worker import main
+
+    monkeypatch.setattr(main, "JOBS", tmp_path)
+    assert main.load_agent_task("../../agent-settings.json") is None
+    task_id = "11111111-1111-4111-8111-111111111111"
+    (tmp_path / f"agent-{task_id}.json").write_text("{broken")
+    assert main.load_agent_task(task_id) is None
+
+
+def test_agent_task_reload_marks_interrupted_work_blocked(tmp_path, monkeypatch):
+    import json
+    from jarvis_worker import main
+
+    monkeypatch.setattr(main, "JOBS", tmp_path)
+    task_id = "22222222-2222-4222-8222-222222222222"
+    saved = {"task_id": task_id, "task": "Recover a task", "status": "running", "created_at": 1}
+    path = tmp_path / f"agent-{task_id}.json"
+    path.write_text(json.dumps(saved))
+    restored = main.load_agent_task(task_id)
+    assert restored["status"] == "blocked"
+    assert "retry is required" in restored["note"]
+    assert json.loads(path.read_text())["status"] == "blocked"
+
+
 def test_local_model_discovery_api_reports_unavailable_without_cloud_fallback(monkeypatch):
     async def fail_probe(base_url):
         raise httpx.ConnectError("offline")
