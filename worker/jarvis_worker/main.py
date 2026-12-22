@@ -668,7 +668,54 @@ async def _swarm_local_model_review(goal: str, reports: list[dict[str, str]]) ->
     return await asyncio.wait_for(call_model(base_url, model_id, "", messages), timeout=45.0)
 
 
-SWARM = SwarmRuntime(APP_ROOT, model_review=_swarm_local_model_review)
+def _execute_spatial_swarm_agent(agent_id: str, goal: str, task: dict[str, Any]) -> str | None:
+    """Perform evidence-based geometry/material/export checks for chat-built scenes."""
+    if agent_id not in {"geometry", "appearance", "quality"}:
+        return None
+    task_id = str(task.get("task_id", ""))
+    region = next((row for row in SWARM.list_region_work()
+                   if row.get("task_id") == task_id and row.get("agent_id") == "geometry"), None)
+    if region is None:
+        return None
+    if region.get("status") != "complete" or region.get("progress") != 100:
+        raise RuntimeError("Spatial build region has not reached validated completion")
+    region_id = str(region.get("region_id", ""))
+    objects = [row for row in SPATIAL.snapshot()["scene"].get("objects", [])
+               if isinstance(row, dict) and row.get("region") == region_id]
+    if not objects:
+        raise RuntimeError("Completed geometry region contains no persisted objects")
+    if agent_id == "geometry":
+        if any(not isinstance(obj.get("transform"), dict) for obj in objects):
+            raise RuntimeError("Geometry validation found a malformed transform")
+        return f"Geometry Agent verified {len(objects)} persisted scene objects in completed region {region_id}."
+    if agent_id == "appearance":
+        for obj in objects:
+            material = obj.get("material")
+            color = material.get("base_color") if isinstance(material, dict) else None
+            if (not isinstance(color, list) or len(color) != 4
+                    or not isinstance(material.get("roughness"), (int, float))):
+                raise RuntimeError(f"Appearance validation failed for {obj.get('name', 'unnamed object')}")
+        return f"Appearance Agent verified PBR color and roughness on {len(objects)} constructed objects."
+
+    artifact = OUTPUTS / f"jarvis_spatial_scene_{re.sub(r'[^A-Za-z0-9_-]', '', task_id)[:48]}.glb"
+    if not artifact.is_file():
+        raise RuntimeError("Quality Agent could not find the region GLB export")
+    data = artifact.read_bytes()
+    if (len(data) < 20 or data[:4] != b"glTF"
+            or int.from_bytes(data[4:8], "little") != 2
+            or int.from_bytes(data[8:12], "little") != len(data)):
+        raise RuntimeError("Quality Agent rejected an invalid GLB header")
+    json_length = int.from_bytes(data[12:16], "little")
+    if json_length < 2 or 20 + json_length > len(data):
+        raise RuntimeError("Quality Agent rejected an invalid GLB JSON chunk")
+    document = json.loads(data[20:20 + json_length].decode("utf-8").strip())
+    if len(document.get("nodes", [])) < len(objects):
+        raise RuntimeError("Quality Agent found fewer GLB nodes than scene objects")
+    return f"Quality Agent verified GLB v2 structure and {len(document['nodes'])} exported nodes; visual appearance remains unverified."
+
+
+SWARM = SwarmRuntime(APP_ROOT, model_review=_swarm_local_model_review,
+                     agent_executor=_execute_spatial_swarm_agent)
 
 @app.get("/api/v1/swarm/resources")
 def swarm_resource_limits(authorization: str | None = Header(default=None)):

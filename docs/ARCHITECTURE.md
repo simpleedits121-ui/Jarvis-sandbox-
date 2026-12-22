@@ -35,7 +35,7 @@
 - No GGUF weights or inference binary are bundled. A local OpenAI-compatible inference server must be installed separately to activate the local model brain.
 - Remote inference is disabled in this distribution. A local OpenAI-compatible GGUF server is optional and is not bundled.
 - The end-to-end test uses a clearly identified mocked OpenAI-compatible test adapter; no local GGUF model or inference binary is present in this environment, so actual model weights and device inference speed have not been verified here.
-- Swarm specialist reports are currently deterministic coordination/checklist outputs. The Spatial Forge geometry skill performs the real scene construction under a region lease; planner, vision, research, security and recovery roles do not yet run independent model-backed tool loops.
+- Most swarm specialists remain deterministic coordination/checklist workers. The Spatial Forge skill performs scene construction under a region lease; geometry, appearance, and quality workers verify persisted scene evidence. Planner, vision, research, security, and recovery roles do not yet run independent model-backed tool loops.
 - Model response streaming to the Android UI, background workflow jobs, authenticated user identities beyond the optional shared worker token, and request rate limiting are not implemented.
 - Procedural scene workers currently create a starter room/lab and mannequin placeholder. They do not reconstruct a real person from a selfie, produce a professional humanoid rig or guarantee cinematic-quality rendering.
 - Android Blender may not expose its embedded Python to Termux. If no Blender CLI is available, the worker exports an OBJ preview and a Blender Python script for an app that supports importing/running them.

@@ -177,6 +177,11 @@ def test_end_to_end_local_model_skill_swarm_region_geometry_and_project(monkeypa
     assert workflow["reasoning_available"] is False
     assert workflow["artifact"]["filename"].endswith(".glb")
     assert workflow["artifact"]["size"] > 20
+    task = SWARM.get_task(workflow["task_id"])
+    reports = {row["agent_id"]: row["result"] for row in task["subtasks"]}
+    assert "Geometry Agent verified 1 persisted scene objects" in reports["geometry"]
+    assert "Appearance Agent verified PBR" in reports["appearance"]
+    assert "Quality Agent verified GLB v2 structure" in reports["quality"]
 
     project = PROJECTS.get(workflow["project_id"])
     assert project and project["version"] == 1 and project["status"] == "completed"

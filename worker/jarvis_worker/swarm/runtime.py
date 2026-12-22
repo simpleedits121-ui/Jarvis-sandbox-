@@ -18,9 +18,11 @@ class SwarmRuntime:
     """Bounded parallel worker runtime with an optional single-slot local-model supervisor."""
 
     def __init__(self, workspace: Path,
-                 model_review: Callable[[str, list[dict[str, str]]], Awaitable[str]] | None = None):
+                 model_review: Callable[[str, list[dict[str, str]]], Awaitable[str]] | None = None,
+                 agent_executor: Callable[[str, str, dict[str, Any]], str | None] | None = None):
         self.store = SwarmStore(workspace)
         self.model_review = model_review
+        self.agent_executor = agent_executor
         self._task_locks_guard = threading.Lock()
         # Reference-count callers before they wait on a task lock. This lets us
         # discard idle locks without racing a second caller that is queued.
@@ -221,6 +223,10 @@ class SwarmRuntime:
         self._begin_agent_work(agent_id)
         try:
             with self._agent_slot():
+                if self.agent_executor is not None and agent_id != "supervisor":
+                    delegated_result = self.agent_executor(agent_id, goal, task)
+                    if isinstance(delegated_result, str) and delegated_result.strip():
+                        return delegated_result.strip()[:4000]
                 if agent_id == "supervisor" and self.model_review is not None:
                     reports = [
                         {"agent_id": str(item.get("agent_id", "")),
