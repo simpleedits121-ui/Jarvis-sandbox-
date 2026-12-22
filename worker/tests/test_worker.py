@@ -756,6 +756,7 @@ def test_agent_task_status_reloads_persisted_record_after_restart(monkeypatch):
     created = client.post("/api/v1/agent/tasks", json={"task": "Summarize this local project"})
     assert created.status_code == 200
     task_id = created.json()["task_id"]
+    assert list(main.JOBS.glob(f".agent-{task_id}.*.tmp")) == []
     monkeypatch.delitem(main.agent_tasks, task_id)
     restored = client.get(f"/api/v1/agent/tasks/{task_id}")
     assert restored.status_code == 200

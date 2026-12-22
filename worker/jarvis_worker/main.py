@@ -53,6 +53,19 @@ def sha256_file(path: Path) -> str:
             digest.update(chunk)
     return digest.hexdigest()
 
+
+def atomic_write_json(path: Path, value: Any) -> None:
+    """Replace one persisted record atomically so restart cannot observe a partial JSON write."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("xb", buffering=0) as stream:
+            stream.write(json.dumps(value, indent=2, ensure_ascii=False).encode("utf-8"))
+            os.fsync(stream.fileno())
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
 HOST = os.environ.get("JARVIS_HOST", "127.0.0.1")
 PORT = int(os.environ.get("JARVIS_PORT", "8765"))
 ACCESS_TOKEN = os.environ.get("JARVIS_ACCESS_TOKEN", "")
@@ -117,7 +130,7 @@ for saved_job in JOBS.glob("3d-*.json"):
         pass
 
 def persist_3d_job(row: dict[str, Any]) -> None:
-    (JOBS / f"3d-{row['job_id']}.json").write_text(json.dumps(row, indent=2))
+    atomic_write_json(JOBS / f"3d-{row['job_id']}.json", row)
 
 def auth(authorization: str | None) -> None:
     # Loopback-only mode is safe for same-device use. Network binding requires a token.
@@ -273,7 +286,7 @@ def create_agent_task(req: AgentRequest, authorization: str | None = Header(defa
            "created_at": int(time.time()),
            "note": "Task recorded. Connect an OpenAI-compatible model endpoint to enable AI planning."}
     agent_tasks[task_id] = row
-    (JOBS / f"agent-{task_id}.json").write_text(json.dumps(row, indent=2))
+    atomic_write_json(JOBS / f"agent-{task_id}.json", row)
     return row
 
 def load_agent_task(task_id: str) -> dict[str, Any] | None:
@@ -303,12 +316,10 @@ def load_agent_task(task_id: str) -> dict[str, Any] | None:
     if row["status"] == "running":
         row["status"] = "blocked"
         row["note"] = "Worker restarted while this task was running; retry is required."
-        temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
         try:
-            temporary.write_text(json.dumps(row, indent=2), encoding="utf-8")
-            temporary.replace(path)
+            atomic_write_json(path, row)
         except OSError:
-            temporary.unlink(missing_ok=True)
+            pass
     return row
 
 @app.get("/api/v1/agent/tasks/{task_id}")
