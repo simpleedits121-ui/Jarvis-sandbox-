@@ -79,6 +79,7 @@ app = FastAPI(title="JARVIS Sandbox Worker", version="0.4.0")
 RATE_LIMITS = {
     ("POST", "/api/v1/agent/chat"): (10, 60),
     ("POST", "/api/v1/agent/tasks"): (20, 60),
+    ("POST", "/api/v1/swarm/regions/assemble"): (4, 60),
     ("POST", "/api/v1/3d/jobs"): (6, 60),
     ("POST", "/api/v1/character/generate"): (3, 60),
 }
@@ -714,6 +715,7 @@ def character_download(job_id: str, filename: str, authorization: str | None = H
 from .swarm import SwarmRuntime
 from .spatial import SpatialEngine
 from .spatial.export import export_scene as export_spatial_scene
+from .spatial.export import _quaternion as spatial_quaternion
 
 class SwarmTaskRequest(BaseModel):
     goal: str = Field(min_length=3, max_length=4000)
@@ -755,6 +757,10 @@ class SwarmRegionBuildRequest(BaseModel):
     lease_id: str = Field(min_length=1, max_length=64)
     operations: bounded_list(dict, 1, 32)
     note: str | None = Field(default=None, max_length=500)
+
+class SwarmRegionAssemblyRequest(BaseModel):
+    task_id: str = Field(min_length=1, max_length=64)
+    region_ids: bounded_list(str, 1, 64)
 
 class SwarmRegionProgressRequest(BaseModel):
     agent_id: str = Field(min_length=3, max_length=32)
@@ -1176,6 +1182,148 @@ def swarm_build_region(req: SwarmRegionBuildRequest,
         raise HTTPException(404, "Swarm agent not found.")
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+
+
+def _object_fits_region(obj: dict[str, Any], bounds: dict[str, Any]) -> bool:
+    try:
+        minimum = [float(value) for value in bounds["min"]]
+        maximum = [float(value) for value in bounds["max"]]
+        transform = obj["transform"]
+        position = [float(value) for value in transform["position"]]
+        if len(minimum) != 3 or len(maximum) != 3 or len(position) != 3:
+            return False
+        if obj.get("type") == "terrain_chunk":
+            params = obj["parameters"]
+            width, depth = float(params["width"]), float(params["depth"])
+            amplitude = float(params["amplitude"])
+            low = [position[0] - width / 2, position[1] - amplitude, position[2] - depth / 2]
+            high = [position[0] + width / 2, position[1] + amplitude, position[2] + depth / 2]
+        else:
+            scale = [float(value) for value in obj["scale"]]
+            rotation = [float(value) for value in transform.get("rotation", [0, 0, 0])]
+            if len(scale) != 3 or len(rotation) != 3:
+                return False
+            qx, qy, qz, qw = spatial_quaternion(rotation)
+            matrix = (
+                (1 - 2 * (qy*qy + qz*qz), 2 * (qx*qy - qz*qw), 2 * (qx*qz + qy*qw)),
+                (2 * (qx*qy + qz*qw), 1 - 2 * (qx*qx + qz*qz), 2 * (qy*qz - qx*qw)),
+                (2 * (qx*qz - qy*qw), 2 * (qy*qz + qx*qw), 1 - 2 * (qx*qx + qy*qy)),
+            )
+            extent = [sum(abs(matrix[axis][index]) * abs(scale[index]) for index in range(3))
+                      for axis in range(3)]
+            low = [position[axis] - extent[axis] for axis in range(3)]
+            high = [position[axis] + extent[axis] for axis in range(3)]
+        values = (*minimum, *maximum, *low, *high)
+        return all(math.isfinite(value) for value in values) and all(
+            low[axis] >= minimum[axis] - 1e-6 and high[axis] <= maximum[axis] + 1e-6
+            for axis in range(3)
+        )
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
+@app.post("/api/v1/swarm/regions/assemble")
+def swarm_assemble_regions(req: SwarmRegionAssemblyRequest,
+                           authorization: str | None = Header(default=None)):
+    """Assemble completed region geometry into one provenance-bearing editable GLB."""
+    auth(authorization)
+    if len(set(req.region_ids)) != len(req.region_ids):
+        raise HTTPException(400, "Region IDs must be unique.")
+    task = SWARM.get_task(req.task_id)
+    if task is None:
+        raise HTTPException(404, "Swarm task not found.")
+    ledger = {row.get("region_id"): row for row in SWARM.list_region_work()
+              if isinstance(row, dict) and isinstance(row.get("region_id"), str)}
+    selected_work = []
+    for region_id in req.region_ids:
+        work = ledger.get(region_id)
+        if (not work or work.get("task_id") != req.task_id
+                or work.get("status") != "complete" or work.get("progress") != 100
+                or not isinstance(work.get("bounds"), dict)):
+            raise HTTPException(409, f"Region {region_id} has no completed task-owned work record.")
+        try:
+            normalized_bounds = SWARM._validate_region_bounds(work["bounds"])
+        except ValueError:
+            raise HTTPException(409, f"Region {region_id} has invalid persisted bounds.")
+        selected_work.append({**work, "bounds": normalized_bounds})
+
+    for index, left in enumerate(selected_work):
+        for right in selected_work[index + 1:]:
+            a, b = left["bounds"], right["bounds"]
+            if all(max(a["min"][axis], b["min"][axis]) < min(a["max"][axis], b["max"][axis])
+                   for axis in range(3)):
+                raise HTTPException(409, "Selected region bounds overlap.")
+            adjacent_axes = [axis for axis in range(3)
+                             if (abs(a["max"][axis] - b["min"][axis]) <= 1e-6
+                                 or abs(b["max"][axis] - a["min"][axis]) <= 1e-6)]
+            shares_face = any(
+                all(max(a["min"][other], b["min"][other]) < min(a["max"][other], b["max"][other])
+                    for other in range(3) if other != axis)
+                for axis in adjacent_axes
+            )
+            if shares_face and left.get("agent_id") != right.get("agent_id"):
+                handoff = any(
+                    row.get("status") == "accepted"
+                    and row.get("task_id") == req.task_id
+                    and ((row.get("region_id") == left["region_id"]
+                          and row.get("recipient_region_id") == right["region_id"])
+                         or (row.get("region_id") == right["region_id"]
+                             and row.get("recipient_region_id") == left["region_id"]))
+                    for row in SWARM.list_boundaries(status="accepted")
+                )
+                if not handoff:
+                    raise HTTPException(409, "Adjacent regions owned by different agents need an accepted boundary handoff.")
+
+    snapshot = SPATIAL.snapshot()["scene"]
+    region_ids = set(req.region_ids)
+    objects = [obj for obj in snapshot.get("objects", [])
+               if isinstance(obj, dict) and obj.get("region") in region_ids]
+    if not objects:
+        raise HTTPException(409, "Completed regions contain no persisted geometry.")
+    for work in selected_work:
+        owned = [obj for obj in objects if obj.get("region") == work["region_id"]]
+        if not owned or any(obj.get("owner") != work.get("agent_id")
+                            or not _object_fits_region(obj, work["bounds"]) for obj in owned):
+            raise HTTPException(409, f"Region {work['region_id']} geometry is missing, has a different owner, or exceeds its bounds.")
+
+    scene = {"scene_id": snapshot.get("scene_id", "main"),
+             "version": snapshot.get("version", 1), "objects": objects}
+    safe_task = re.sub(r"[^A-Za-z0-9_-]", "", req.task_id)[:48]
+    if not safe_task:
+        raise HTTPException(400, "Task ID cannot produce a safe artifact filename.")
+    filename = f"jarvis_region_assembly_{safe_task}.glb"
+    destination = OUTPUTS / filename
+    try:
+        report = export_spatial_scene(scene, destination)
+        data = destination.read_bytes()
+        if (len(data) < 20 or data[:4] != b"glTF"
+                or int.from_bytes(data[4:8], "little") != 2
+                or int.from_bytes(data[8:12], "little") != len(data)
+                or report.get("objects") != len(objects)):
+            raise ValueError("Assembly GLB structural validation failed")
+    except (OSError, ValueError) as exc:
+        raise HTTPException(500, f"Region assembly failed validation: {type(exc).__name__}")
+
+    artifact = {"filename": filename, "path": str(destination.relative_to(APP_ROOT)),
+                "size": destination.stat().st_size, "sha256": sha256_file(destination),
+                "object_count": len(objects), "region_ids": req.region_ids}
+    project = PROJECTS.save({
+        "project_id": req.task_id, "goal": task.get("goal", "Assemble spatial regions"),
+        "status": "completed", "reasoning_mode": "region_assembly",
+        "swarm_status": task.get("status", "unknown"), "artifact": artifact,
+        "validation_error": None, "created_at": int(time.time()),
+    })
+    SWARM.record_world_fact(
+        "geometry", "artifact",
+        f"Assembled {len(objects)} editable objects from {len(req.region_ids)} completed regions into {filename}; no mesh welding was performed.",
+        task_id=req.task_id, entity_id=req.task_id,
+    )
+    return {"ok": True, "project": project, "artifact": artifact,
+            "regions": [{"region_id": row["region_id"], "agent_id": row["agent_id"],
+                         "status": row["status"], "bounds": row["bounds"]}
+                        for row in selected_work],
+            "export": report,
+            "note": "Validated region objects were packaged into one editable GLB. Adjacent worker handoffs are checked; meshes are not welded."}
 
 @app.post("/api/v1/swarm/regions/work")
 def swarm_update_region_work(req: SwarmRegionProgressRequest,

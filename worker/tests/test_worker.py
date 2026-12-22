@@ -2131,6 +2131,65 @@ def test_swarm_region_build_checks_terrain_height_range():
     assert len(client.get("/api/v1/spatial/scene").json()["scene"]["objects"]) == before
 
 
+def test_swarm_assembly_requires_completed_regions_and_accepted_cross_agent_handoff():
+    task = client.post("/api/v1/swarm/tasks", json={
+        "goal": "Build and assemble adjacent bounded world regions"
+    }).json()
+    regions = [
+        ("assembly-left", "geometry", {"min": [20000, 0, 0], "max": [20010, 10, 10]}, [20005, 5, 5]),
+        ("assembly-right", "appearance", {"min": [20010, 0, 0], "max": [20020, 10, 10]}, [20015, 5, 5]),
+    ]
+    leases = {}
+    for region_id, agent_id, bounds, position in regions:
+        leases[region_id] = client.post("/api/v1/swarm/regions", json={
+            "agent_id": agent_id, "region_id": region_id, "bounds": bounds,
+            "task_id": task["task_id"], "ttl_seconds": 120,
+        }).json()["lease"]
+        built = client.post("/api/v1/swarm/regions/build", json={
+            "agent_id": agent_id, "region_id": region_id,
+            "lease_id": leases[region_id]["lease_id"],
+            "operations": [{"operation": "create_primitive", "type": "cube",
+                            "name": region_id, "parameters": {"size": [1, 1, 1]},
+                            "transform": {"position": position}}],
+        })
+        assert built.status_code == 200, built.text
+        for status in ("ready", "complete"):
+            progress = client.post("/api/v1/swarm/regions/work", json={
+                "agent_id": agent_id, "region_id": region_id,
+                "lease_id": leases[region_id]["lease_id"],
+                "status": status, "progress": 100,
+            })
+            assert progress.status_code == 200 and progress.json()["updated"]
+
+    body = {"task_id": task["task_id"], "region_ids": [row[0] for row in regions]}
+    waiting = client.post("/api/v1/swarm/regions/assemble", json=body)
+    assert waiting.status_code == 409
+    assert "accepted boundary handoff" in waiting.json()["detail"]
+
+    published = client.post("/api/v1/swarm/boundaries", json={
+        "agent_id": "geometry", "recipient_agent_id": "appearance",
+        "region_id": "assembly-left", "lease_id": leases["assembly-left"]["lease_id"],
+        "boundary_id": "assembly-shared-face", "axis": "x", "side": "max",
+        "coordinate": 20010, "span": [[0, 10], [0, 10]], "task_id": task["task_id"],
+    })
+    assert published.status_code == 200 and published.json()["published"]
+    acknowledged = client.post("/api/v1/swarm/boundaries/assembly-shared-face/acknowledge", json={
+        "agent_id": "appearance", "decision": "accepted",
+        "note": "Shared face construction metadata checked.",
+    })
+    assert acknowledged.status_code == 200 and acknowledged.json()["acknowledged"]
+
+    assembled = client.post("/api/v1/swarm/regions/assemble", json=body)
+    assert assembled.status_code == 200, assembled.text
+    result = assembled.json()
+    assert result["artifact"]["object_count"] == 2
+    assert result["artifact"]["region_ids"] == body["region_ids"]
+    assert "not welded" in result["note"]
+    downloaded = client.get(f"/api/v1/projects/{task['task_id']}/artifact")
+    assert downloaded.status_code == 200
+    assert downloaded.content[:4] == b"glTF"
+
+
 def test_swarm_region_build_rejects_invalid_terrain_dimensions():
     lease = client.post("/api/v1/swarm/regions", json={
         "agent_id": "geometry", "region_id": "terrain-invalid-footprint",

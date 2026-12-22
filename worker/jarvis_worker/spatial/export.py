@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import struct
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -271,7 +272,13 @@ def export_scene(scene: dict[str, Any], destination: Path) -> dict[str, int]:
         json_chunk += b" "
     total = 12 + 8 + len(json_chunk) + 8 + len(blob)
     destination.parent.mkdir(parents=True,exist_ok=True)
-    destination.write_bytes(struct.pack("<III",0x46546C67,2,total)
+    data = (struct.pack("<III",0x46546C67,2,total)
         + struct.pack("<II",len(json_chunk),0x4E4F534A) + json_chunk
         + struct.pack("<II",len(blob),0x004E4942) + blob)
+    temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        temporary.write_bytes(data)
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
     return {"objects":len(nodes),"meshes":len(meshes),"materials":len(materials)}

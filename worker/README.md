@@ -135,6 +135,7 @@ Boundary handoffs are geometrically checked: the producer boundary must lie exac
 
 - `POST /api/v1/swarm/regions/work` records owner-reported progress for an active region lease. Supported states are `claimed`, `building`, `blocked`, `ready`, and `complete`; `ready` and `complete` require 100% progress. State transitions are checked and each region keeps a bounded history.
 - `GET /api/v1/swarm/regions/work?agent_id=...&status=...` filters the persisted work ledger. A new lease on a reclaimed region starts a fresh progress record rather than inheriting the previous owner's checkpoint.
+- `POST /api/v1/swarm/regions/assemble` accepts a swarm `task_id` and 1–64 `region_ids`. Every region must have completed task-owned work, persisted geometry owned by that worker, and objects within the recorded region bounds. Adjacent regions with different owners require an accepted boundary handoff. The endpoint exports and validates a provenance-bearing GLB; it does not weld meshes.
 
 This ledger tracks coordination and reported progress; it does not independently verify generated geometry or claim that a physical construction step occurred.
 

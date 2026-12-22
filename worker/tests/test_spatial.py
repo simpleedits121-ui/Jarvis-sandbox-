@@ -59,6 +59,7 @@ def test_spatial_revisions_and_exported_provenance_survive_restart(tmp_path):
     assert obj["revision"] == 2
     target = tmp_path / "versioned.glb"
     export_scene(reopened.snapshot()["scene"], target)
+    assert list(tmp_path.glob(".*.tmp")) == []
     data = target.read_bytes()
     json_length = struct.unpack_from("<I", data, 12)[0]
     document = json.loads(data[20:20 + json_length].decode().strip())

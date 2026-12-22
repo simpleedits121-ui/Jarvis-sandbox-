@@ -2,8 +2,10 @@
 
 - Repository: `simpleedits121-ui/Jarvis-sandbox-`
 - Branch: `feature/spatial-os-product`
-- Latest pushed base before current routing batch: `f4aba278088cd618449516699d141f0b165b61c8`
-- Current batch: local model routes for chat, scene planning, and swarm review; Android route controls; config validation and backward-compatible persistence; tests and docs.
-- Local verification: 136 worker tests passed on Android Python 3.14 using installed Pydantic 1.10.27 plus temporary FastAPI 0.115.6/Starlette 0.41.3 overlay. Focused routing/config tests: 4 passed. Android APK is not buildable locally because this checkout has no Gradle wrapper/SDK; verify via the Android Actions workflow after push.
-- Next: push this batch, inspect worker and APK workflow conclusions, then continue the highest-impact remaining integration: multi-region construction and validated assembly or independently delegated model-backed agents. Keep model inference single-slot on constrained devices.
-- Known product limits: image understanding/reconstruction, mesh welding, automatic region assembly, streamed model output, and model-backed execution for every specialist are still absent.
+- Latest pushed base: `fa9c5ad29a951f1935876077b3c4b15cbadf12d9`
+- Current uncommitted batch: explicit multi-region assembly. It persists leased bounds and boundary recipient region IDs; enforces completed task ownership, non-overlapping regions, valid object bounds and accepted cross-owner shared-face handoffs; exports GLB atomically; validates output; persists project provenance; limits assembly requests.
+- Verification: full worker suite passed 137 tests after atomic export and route limiting changes; `compileall` and `git diff --check` passed. Remote branch was fetched and matched local HEAD at the start of this batch.
+- Next: commit and push this batch, inspect GitHub worker CI, then continue the next highest-impact integration.
+- Runtime reality: GGUF inference was actually verified on Android ARM64 Termux with llama.cpp 1.2.0 and Qwen2.5-0.5B-Instruct Q4_K_M. Runtime and weights are separately installed. Worker routes share a single inference slot; streamed responses and model lifecycle management are not implemented.
+- Product limits: assembled GLBs preserve separate region geometry but do not weld meshes. Automatic region subdivision is not wired into scene creation. Specialists are not all independent model-backed tool executors. Image-to-3D reconstruction is unavailable. Android APK builds are verified in GitHub Actions; local Android build tooling is absent.
+- Test environment: use `$TMPDIR/jarvis-test-site:worker` on `PYTHONPATH` for the available FastAPI/Starlette overlay because system FastAPI/Starlette and httpx versions are incompatible; installed Pydantic is 1.10.27.

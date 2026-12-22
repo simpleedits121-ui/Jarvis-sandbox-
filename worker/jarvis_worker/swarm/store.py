@@ -350,7 +350,8 @@ class SwarmStore:
                 return {"updated": False, "reason": "complete_requires_100_percent"}
             row = {
                 "region_id": region_id, "agent_id": agent_id, "lease_id": lease_id,
-                "task_id": owner.get("task_id"), "status": status, "progress": progress,
+                "task_id": owner.get("task_id"), "bounds": owner.get("bounds"),
+                "status": status, "progress": progress,
                 "note": note, "updated_at": now,
                 "history": (previous.get("history", []) if previous else [])[-49:],
             }
@@ -419,7 +420,8 @@ class SwarmStore:
                              and row.get("boundary_id") == boundary["boundary_id"]), None)
             if existing is not None:
                 return {"published": False, "reason": "boundary_id_exists", "boundary": existing}
-            record = {**boundary, "status": "pending", "created_at": now,
+            record = {**boundary, "recipient_region_id": neighbor.get("region_id"),
+                      "status": "pending", "created_at": now,
                       "updated_at": now, "acknowledged_by": None}
             rows.append(record)
             current["boundaries"] = rows[-500:]
