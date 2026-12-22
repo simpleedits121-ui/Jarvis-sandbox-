@@ -746,6 +746,7 @@ def test_agent_task_status_reloads_persisted_record_after_restart(monkeypatch):
 
 
 def test_agent_task_reload_rejects_path_input_and_corrupt_records(tmp_path, monkeypatch):
+    import json
     from jarvis_worker import main
 
     monkeypatch.setattr(main, "JOBS", tmp_path)
@@ -753,6 +754,15 @@ def test_agent_task_reload_rejects_path_input_and_corrupt_records(tmp_path, monk
     task_id = "11111111-1111-4111-8111-111111111111"
     (tmp_path / f"agent-{task_id}.json").write_text("{broken")
     assert main.load_agent_task(task_id) is None
+    linked_id = "33333333-3333-4333-8333-333333333333"
+    outside = tmp_path.parent / "outside-agent-record.json"
+    outside.write_text(json.dumps({"task_id": linked_id, "task": "secret", "status": "queued", "created_at": 1}))
+    try:
+        (tmp_path / f"agent-{linked_id}.json").symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pass
+    else:
+        assert main.load_agent_task(linked_id) is None
 
 
 def test_agent_task_reload_marks_interrupted_work_blocked(tmp_path, monkeypatch):

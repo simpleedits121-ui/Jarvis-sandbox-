@@ -284,6 +284,11 @@ def load_agent_task(task_id: str) -> dict[str, Any] | None:
         return None
     path = JOBS / f"agent-{canonical_id}.json"
     try:
+        if path.is_symlink() or path.resolve().parent != JOBS.resolve():
+            return None
+    except OSError:
+        return None
+    try:
         row = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
         return None
