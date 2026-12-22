@@ -690,6 +690,48 @@ def test_local_model_discovery_api_returns_model_ids(monkeypatch):
     assert response.json()["model_metadata"][0]["quantization"] == "Q4_K_M"
 
 
+def test_local_model_probe_extracts_bounded_llama_cpp_metadata(monkeypatch):
+    import asyncio
+    from jarvis_worker import agent
+
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"data": [
+                {"id": "qwen-local", "meta": {"n_ctx": "2048", "n_ctx_train": 32768,
+                    "n_params": "494032768", "size": 491400032, "ftype": "Q4_K_M",
+                    "architecture": "qwen2"}, "capabilities": ["completion"]},
+                {"id": "bad-metadata", "meta": {"n_ctx": -1, "size": "not-a-number"}},
+                {"id": " "},
+            ]}
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            assert kwargs["follow_redirects"] is False
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def get(self, endpoint):
+            assert endpoint == "http://127.0.0.1:8080/v1/models"
+            return FakeResponse()
+
+    monkeypatch.setattr(agent.httpx, "AsyncClient", FakeClient)
+    found = asyncio.run(agent.probe_local_models("http://127.0.0.1:8080/v1"))
+    assert found["models"] == ["qwen-local", "bad-metadata"]
+    assert found["model_metadata"][0] == {
+        "id": "qwen-local", "context_length": 2048, "training_context_length": 32768,
+        "parameter_count": 494032768, "size_bytes": 491400032, "quantization": "Q4_K_M",
+        "architecture": "qwen2", "capabilities": ["completion"],
+    }
+    assert found["model_metadata"][1] == {"id": "bad-metadata"}
+
+
 def test_local_model_discovery_api_reports_unavailable_without_cloud_fallback(monkeypatch):
     async def fail_probe(base_url):
         raise httpx.ConnectError("offline")
