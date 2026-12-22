@@ -29,6 +29,8 @@ This document describes the checked-in behavior of the Android app and local Ter
 
 All worker APIs except `/health` require the configured bearer token when one is set. Non-loopback worker binding is refused without `JARVIS_ACCESS_TOKEN`. Agent chat, task creation, task run/retry, 3D-job, and character-generation POST routes have per-client in-memory sliding-window limits (10, 20, 6, 3, 6, and 3 requests per minute respectively); these limits reset on worker restart and are not a substitute for per-user quotas.
 
+Registered skill results are checked against their declared output schema before returning to the caller. A malformed result is reported as a generic skill failure and recorded as a failed audit event.
+
 ## Verification
 
 The automated end-to-end test drives the FastAPI route with an explicitly mocked OpenAI-compatible test adapter. It verifies skill invocation, task creation, region lease/progress, geometry and GLB export, project persistence, and artifact download. This test proves integration behavior but does not stand in for neural inference.
@@ -46,6 +48,8 @@ Worker restart recovery now scans every page of the bounded 1,000-task store. Th
 Assembly also checks that the accepted handoff's producer and recipient still match the current owners of the two selected regions. A stale-owner rejection case and the full 140-test suite passed locally after this check.
 
 The Android Swarm Dashboard assembly and retry-budget controls passed the APK build, package/signature verification, and artifact upload workflow on commit `a4147ed` ([run 51134482204](https://github.com/simpleedits121-ui/Jarvis-sandbox-/actions/runs/51134482204)). The server-side retry-budget changes passed worker CI on `224da21` ([run 51134268511](https://github.com/simpleedits121-ui/Jarvis-sandbox-/actions/runs/51134268511)); the complete local worker suite passed 141 tests.
+
+With skill output-schema enforcement added, the complete local worker suite passed 142 tests.
 
 ## Current limits
 

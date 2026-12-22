@@ -153,6 +153,13 @@ class SkillRegistry:
             return {"ok": False, "error": validation_error}
         try:
             result = skill.handler(arguments)
+            if not isinstance(result, dict):
+                self._audit(skill_id, "failed", started, "output_not_object")
+                return {"ok": False, "error": "Skill returned an invalid result"}
+            output_error = self._validate(skill.output_schema, result)
+            if output_error:
+                self._audit(skill_id, "failed", started, "output_schema_invalid")
+                return {"ok": False, "error": "Skill returned an invalid result"}
             self._audit(skill_id, "completed" if result.get("ok") else "failed", started)
             return result
         except Exception as exc:

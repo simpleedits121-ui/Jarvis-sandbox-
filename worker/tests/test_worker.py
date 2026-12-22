@@ -223,6 +223,27 @@ def test_skill_registry_enforces_schema_permissions_and_persists_enablement(tmp_
     audit = json.loads((tmp_path / "skill-audit.json").read_text())
     assert [row["status"] for row in audit] == ["denied", "invalid", "completed", "denied"]
 
+
+def test_skill_registry_validates_handler_output_and_audits_failure(tmp_path):
+    import json
+    from jarvis_worker.skills import Skill, SkillRegistry
+
+    registry = SkillRegistry(tmp_path)
+    registry.register(Skill(
+        skill_id="bad-output", name="Bad output", description="test", version="1.0.0",
+        input_schema={"type": "object", "properties": {}, "required": []},
+        output_schema={"type": "object", "properties": {"ok": {"type": "boolean"}},
+                       "required": ["ok"]},
+        required_permissions=(), timeout_seconds=1, documentation="test",
+        handler=lambda _: {"ok": "yes"},
+    ))
+    result = registry.execute("bad-output", {}, set())
+    assert result == {"ok": False, "error": "Skill returned an invalid result"}
+    audit = json.loads((tmp_path / "skill-audit.json").read_text())
+    assert audit[-1]["status"] == "failed"
+    assert audit[-1]["error"] == "output_schema_invalid"
+
+
 def test_skill_management_api_lists_and_disables_registered_skill():
     skills = client.get("/api/v1/skills")
     assert skills.status_code == 200

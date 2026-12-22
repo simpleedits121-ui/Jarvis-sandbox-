@@ -37,6 +37,7 @@
 - Completed region records retain their leased bounds. The assembly endpoint verifies region ownership, completion, geometry bounds, and accepted shared-face handoffs whose producer/recipient still match the region owners, then atomically exports one editable GLB with region provenance.
 - Spatial objects retain stable IDs, owning worker, revision number and update provenance; scene revisions persist across restart and are embedded in GLB extras with the object metadata.
 - Model actions execute only through registered, schema-checked skills with permission grants. Skill activation is persisted; destructive tools can only create approval requests.
+- Skill handler results are checked against each registered output schema before they are returned; invalid outputs are redacted to a generic failure and recorded in the audit ledger.
 
 ## Current limits
 
