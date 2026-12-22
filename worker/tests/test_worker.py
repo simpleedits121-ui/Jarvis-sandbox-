@@ -161,6 +161,28 @@ def test_openai_compatible_local_adapter_executes_request_and_bounds_response():
             [{"role": "user", "content": "x"}], transport=OversizedModelTransport(),
         ))
 
+    class SlowModelTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            await asyncio.sleep(0.05)
+            return httpx.Response(200, json={
+                "choices": [{"message": {"content": '{"reply":"Done","actions":[]}'}}]
+            })
+
+    async def concurrent_model_requests():
+        first = asyncio.create_task(call_model(
+            "http://127.0.0.1:8080/v1", "qwen-local", "",
+            [{"role": "user", "content": "first"}], transport=SlowModelTransport(),
+        ))
+        await asyncio.sleep(0)
+        with pytest.raises(RuntimeError, match="not queued"):
+            await call_model(
+                "http://127.0.0.1:8080/v1", "qwen-local", "",
+                [{"role": "user", "content": "second"}], transport=LocalModelTransport(),
+            )
+        return await first
+
+    assert asyncio.run(concurrent_model_requests()) == '{"reply":"Done","actions":[]}'
+
 def test_skill_registry_enforces_schema_permissions_and_persists_enablement(tmp_path):
     import json
     from jarvis_worker.agent import build_skill_registry

@@ -7,6 +7,7 @@ import re
 import shutil
 import stat
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -120,6 +121,7 @@ def _chat_url(base: str) -> str:
 
 
 MAX_MODEL_RESPONSE_BYTES = 1024 * 1024
+_MODEL_INFERENCE_SLOT = threading.BoundedSemaphore(1)
 MODEL_RESPONSE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -164,6 +166,8 @@ def validate_local_model_url(base: str) -> str:
 async def call_model(base: str, model: str, api_key: str, messages: list[dict[str, str]],
                      transport: httpx.AsyncBaseTransport | None = None) -> str:
     """Call an OpenAI-compatible local inference server (for example llama.cpp)."""
+    if not _MODEL_INFERENCE_SLOT.acquire(blocking=False):
+        raise RuntimeError("Local model is busy; this request was not queued")
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -172,18 +176,21 @@ async def call_model(base: str, model: str, api_key: str, messages: list[dict[st
         "max_tokens": 512,
         "response_format": {"type": "json_schema", "schema": MODEL_RESPONSE_SCHEMA},
     }
-    async with httpx.AsyncClient(
-        timeout=httpx.Timeout(75.0, connect=8.0), follow_redirects=False, transport=transport
-    ) as client:
-        async with client.stream("POST", _chat_url(base), headers=headers, json=payload) as response:
-            response.raise_for_status()
-            chunks = bytearray()
-            async for chunk in response.aiter_bytes():
-                if len(chunks) + len(chunk) > MAX_MODEL_RESPONSE_BYTES:
-                    raise ValueError("Local model response exceeded the 1 MiB limit")
-                chunks.extend(chunk)
-            data = json.loads(chunks)
-    return str(data["choices"][0]["message"].get("content") or "")
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(75.0, connect=8.0), follow_redirects=False, transport=transport
+        ) as client:
+            async with client.stream("POST", _chat_url(base), headers=headers, json=payload) as response:
+                response.raise_for_status()
+                chunks = bytearray()
+                async for chunk in response.aiter_bytes():
+                    if len(chunks) + len(chunk) > MAX_MODEL_RESPONSE_BYTES:
+                        raise ValueError("Local model response exceeded the 1 MiB limit")
+                    chunks.extend(chunk)
+                data = json.loads(chunks)
+        return str(data["choices"][0]["message"].get("content") or "")
+    finally:
+        _MODEL_INFERENCE_SLOT.release()
 
 
 def parse_plan(content: str) -> dict[str, Any]:

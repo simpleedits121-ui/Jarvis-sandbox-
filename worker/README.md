@@ -24,7 +24,7 @@ The Python virtual environment is kept under Termux's private home. Generated pr
 ## What is implemented
 
 - Local model router: supports a local OpenAI-compatible model endpoint. Remote model fallback is disabled.
-- Local model requests are bounded to 512 output tokens and request a JSON Schema constrained tool-plan response. The registry still validates every tool name, input schema, skill state and permission before execution.
+- Local model requests are bounded to 512 output tokens and request a JSON Schema constrained tool-plan response. Only one model request is admitted at a time; concurrent requests fail fast into the deterministic fallback instead of queuing against the single-slot server. The registry still validates every tool name, input schema, skill state and permission before execution.
 - Local CPU fallback: a built-in rule-based director can still create a procedural laboratory/room scene when no model endpoint is configured.
 - Specialized lightweight workers: geometry, materials, world layout, cinematography/animation plan and quality validation.
 - Scene outputs: `scene_preview.obj`, `scene_preview.mtl`, `scene_spec.json`, `scene.py`, and a README.
