@@ -59,6 +59,7 @@ def test_android_gguf_launcher_checks_resources_and_binds_loopback(tmp_path):
     assert arguments[arguments.index("--host") + 1] == "127.0.0.1"
     assert arguments[arguments.index("--threads") + 1] == "4"
     assert arguments[arguments.index("--ctx-size") + 1] == "2048"
+    assert arguments[arguments.index("--parallel") + 1] == "1"
     assert arguments[arguments.index("--poll") + 1] == "0"
     assert arguments[arguments.index("-m") + 1] == str(model)
 

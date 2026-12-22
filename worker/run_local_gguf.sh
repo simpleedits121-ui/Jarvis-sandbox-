@@ -50,4 +50,4 @@ fi
 
 printf 'Starting local GGUF inference on 127.0.0.1:%s (context=%s, threads=%s).\n' "$PORT" "$CONTEXT" "$THREADS"
 printf 'If model discovery succeeds, select its reported ID in JARVIS Agent settings.\n'
-exec "$SERVER_BIN" -m "$MODEL_PATH" --host 127.0.0.1 --port "$PORT" --ctx-size "$CONTEXT" --threads "$THREADS" --poll 0 --n-gpu-layers 0
+exec "$SERVER_BIN" -m "$MODEL_PATH" --host 127.0.0.1 --port "$PORT" --ctx-size "$CONTEXT" --threads "$THREADS" --parallel 1 --poll 0 --n-gpu-layers 0
