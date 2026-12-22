@@ -1225,6 +1225,19 @@ def test_swarm_restart_recovers_interrupted_tasks_beyond_first_page(tmp_path):
     assert recovered["recovery_state"] == "interrupted"
 
 
+def test_swarm_agent_slot_wait_has_a_deadline(tmp_path, monkeypatch):
+    import jarvis_worker.swarm.runtime as runtime_module
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    runtime._active_agent_slots = 2
+    times = iter((10.0, 71.0))
+    monkeypatch.setattr(runtime_module.time, "monotonic", lambda: next(times))
+    with pytest.raises(TimeoutError, match="waiting for an agent execution slot"):
+        with runtime._agent_slot():
+            pass
+
+
 def test_swarm_retry_api_recovers_blocked_task():
     task = client.post("/api/v1/swarm/tasks", json={"goal": "Build a character"})
     task_id = task.json()["task_id"]

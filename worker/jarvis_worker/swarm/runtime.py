@@ -178,9 +178,13 @@ class SwarmRuntime:
 
     @contextmanager
     def _agent_slot(self) -> Iterator[None]:
+        deadline = time.monotonic() + 60.0
         with self._agent_budget_condition:
             while self._active_agent_slots >= self._resource_snapshot()["max_agent_concurrency"]:
-                self._agent_budget_condition.wait(timeout=0.25)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Timed out waiting for an agent execution slot")
+                self._agent_budget_condition.wait(timeout=min(0.25, remaining))
             self._active_agent_slots += 1
         try:
             yield
