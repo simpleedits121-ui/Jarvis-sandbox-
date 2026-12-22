@@ -799,6 +799,19 @@ def test_agent_task_reload_marks_interrupted_work_blocked(tmp_path, monkeypatch)
     assert json.loads(path.read_text())["status"] == "blocked"
 
 
+def test_agent_task_creation_obeys_persistent_record_cap(tmp_path, monkeypatch):
+    from jarvis_worker import main
+
+    monkeypatch.setattr(main, "JOBS", tmp_path)
+    monkeypatch.setattr(main, "MAX_AGENT_TASK_RECORDS", 1)
+    existing_id = "44444444-4444-4444-8444-444444444444"
+    (tmp_path / f"agent-{existing_id}.json").write_text("archived record")
+    response = client.post("/api/v1/agent/tasks", json={"task": "Create one more task"})
+    assert response.status_code == 503
+    assert "storage is full" in response.json()["detail"]
+    assert sorted(path.name for path in tmp_path.iterdir()) == [f"agent-{existing_id}.json"]
+
+
 def test_local_model_discovery_api_reports_unavailable_without_cloud_fallback(monkeypatch):
     async def fail_probe(base_url):
         raise httpx.ConnectError("offline")

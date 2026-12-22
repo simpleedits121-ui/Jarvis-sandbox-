@@ -42,6 +42,7 @@ OUTPUTS = APP_ROOT / "outputs"
 JOBS = APP_ROOT / "jobs"
 MAX_WORKSPACE_UPLOAD_BYTES = 100 * 1024 * 1024
 UPLOAD_CHUNK_BYTES = 1024 * 1024
+MAX_AGENT_TASK_RECORDS = 1000
 for folder in (APP_ROOT, UPLOADS, OUTPUTS, JOBS):
     folder.mkdir(parents=True, exist_ok=True)
 
@@ -78,6 +79,7 @@ LLM_MODEL = os.environ.get("JARVIS_LLM_MODEL", "")
 app = FastAPI(title="JARVIS Sandbox Worker", version="0.4.0")
 RATE_LIMITS = {
     ("POST", "/api/v1/agent/chat"): (10, 60),
+    ("POST", "/api/v1/agent/tasks"): (20, 60),
     ("POST", "/api/v1/3d/jobs"): (6, 60),
     ("POST", "/api/v1/character/generate"): (3, 60),
 }
@@ -121,6 +123,7 @@ async def enforce_expensive_route_limits(request, call_next):
     return await call_next(request)
 
 agent_tasks: dict[str, dict[str, Any]] = {}
+_agent_tasks_lock = threading.Lock()
 three_d_jobs: dict[str, dict[str, Any]] = {}
 for saved_job in JOBS.glob("3d-*.json"):
     try:
@@ -281,12 +284,19 @@ def run_workspace_command(req: CommandRequest, authorization: str | None = Heade
 @app.post("/api/v1/agent/tasks")
 def create_agent_task(req: AgentRequest, authorization: str | None = Header(default=None)):
     auth(authorization)
-    task_id = str(uuid.uuid4())
-    row = {"task_id": task_id, "task": req.task, "status": "queued",
-           "created_at": int(time.time()),
-           "note": "Task recorded. Connect an OpenAI-compatible model endpoint to enable AI planning."}
-    agent_tasks[task_id] = row
-    atomic_write_json(JOBS / f"agent-{task_id}.json", row)
+    with _agent_tasks_lock:
+        try:
+            task_record_count = sum(1 for _ in JOBS.glob("agent-*.json"))
+        except OSError:
+            raise HTTPException(503, "Task storage is unavailable.")
+        if task_record_count >= MAX_AGENT_TASK_RECORDS:
+            raise HTTPException(503, "Agent task storage is full; remove archived task records before creating more.")
+        task_id = str(uuid.uuid4())
+        row = {"task_id": task_id, "task": req.task, "status": "queued",
+               "created_at": int(time.time()),
+               "note": "Task recorded. Connect an OpenAI-compatible model endpoint to enable AI planning."}
+        atomic_write_json(JOBS / f"agent-{task_id}.json", row)
+        agent_tasks[task_id] = row
     return row
 
 def load_agent_task(task_id: str) -> dict[str, Any] | None:
