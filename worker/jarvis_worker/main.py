@@ -317,8 +317,8 @@ def load_agent_task(task_id: str) -> dict[str, Any] | None:
         return None
     if row.get("status") not in {"queued", "running", "completed", "blocked", "failed"}:
         return None
-    # This legacy endpoint records work but does not execute it. If a future
-    # version persisted an in-flight state, expose it as blocked after restart.
+    # Legacy pre-swarm task records may contain an in-flight state. Never resume
+    # an interrupted operation as if it had completed.
     if row["status"] == "running":
         row["status"] = "blocked"
         row["note"] = "Worker restarted while this task was running; retry is required."
