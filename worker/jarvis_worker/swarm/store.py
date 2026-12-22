@@ -6,6 +6,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+MAX_TASK_RECORDS = 1000
+
 
 class SwarmStore:
     """Small JSON-backed store. Writes are atomic and confined to its own directory."""
@@ -41,10 +43,12 @@ class SwarmStore:
             return None
         return self._read(self.tasks_dir / f"{task_id}.json")
 
-    def list_tasks(self, limit: int = 50) -> list[dict[str, Any]]:
+    def list_tasks(self, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
         rows = [row for path in self.tasks_dir.glob("*.json") if (row := self._read(path))]
         rows.sort(key=lambda row: row.get("created_at", 0), reverse=True)
-        return rows[:max(1, min(limit, 100))]
+        bounded_limit = max(1, min(limit, 100))
+        bounded_offset = max(0, min(offset, MAX_TASK_RECORDS))
+        return rows[bounded_offset:bounded_offset + bounded_limit]
 
     def save_memory(self, agent_id: str, entry: dict[str, Any]) -> None:
         if Path(agent_id).name != agent_id:

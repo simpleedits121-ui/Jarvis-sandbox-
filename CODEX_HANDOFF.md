@@ -2,10 +2,10 @@
 
 - Repository: `simpleedits121-ui/Jarvis-sandbox-`
 - Branch: `feature/spatial-os-product`
-- Latest pushed assembly batch: `ef86a9ebb39dc04084224acba9eb3e4f265ba4fc`; its GitHub worker CI passed (run `51131463628`).
-- Current uncommitted batch: boundary store requires producer and recipient live leases to belong to the supplied task ID, preventing cross-task handoffs. Added regression coverage.
-- Verification: focused boundary tests passed (3); full worker suite passed 138 tests after the task-binding change; `compileall` and `git diff --check` passed.
-- Next: commit and push task-bound handoffs, then continue with stronger recovery/concurrency integration. Latest remote was verified at `ef86a9e` before this batch.
+- Latest pushed commit: `64e69a17641d357e828d6c7b2ade76714832dde3`; task-bound handoff worker CI passed (run `51131824761`).
+- Current uncommitted batch: restart recovery now pages through the 1,000-record task store rather than scanning only the newest 100. Added a restart regression for an interrupted task beyond the first page.
+- Verification: targeted recovery tests passed (3); full worker suite passed 139 tests; `compileall` and `git diff --check` passed. Latest remote was verified at `64e69a1` before this batch.
+- Next: commit and push recovery paging, inspect CI, then continue unresolved integration work.
 - Runtime reality: GGUF inference was actually verified on Android ARM64 Termux with llama.cpp 1.2.0 and Qwen2.5-0.5B-Instruct Q4_K_M. Runtime and weights are separately installed. Worker routes share a single inference slot; streamed responses and model lifecycle management are not implemented.
 - Product limits: assembled GLBs preserve separate region geometry but do not weld meshes. Automatic region subdivision is not wired into scene creation. Specialists are not all independent model-backed tool executors. Image-to-3D reconstruction is unavailable. Android APK builds are verified in GitHub Actions; local Android build tooling is absent.
 - Test environment: use `$TMPDIR/jarvis-test-site:worker` on `PYTHONPATH` for the available FastAPI/Starlette overlay because system FastAPI/Starlette and httpx versions are incompatible; installed Pydantic is 1.10.27.

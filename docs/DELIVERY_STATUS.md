@@ -40,6 +40,8 @@ The model-routing batch passed 136 worker tests in GitHub Actions ([run 51129823
 
 After tightening handoffs to leases belonging to the same task, the local worker suite passed 138 tests, including a cross-task rejection case.
 
+Worker restart recovery now scans every page of the bounded 1,000-task store. The regression test places an interrupted record beyond the first 100 tasks; the updated local suite passed 139 tests. Task-bound handoff CI passed on commit `64e69a1` ([run 51131824761](https://github.com/simpleedits121-ui/Jarvis-sandbox-/actions/runs/51131824761)); CI for the recovery paging change is pending.
+
 ## Current limits
 
 - Real GGUF inference was verified in the current Android ARM64 Termux environment with Qwen2.5-0.5B-Instruct Q4_K_M and llama.cpp 1.2.0. Runtime and weights are installed separately and are not bundled in the repository. This small model is weak at general planning, and other target devices/models still need their own performance and memory checks.

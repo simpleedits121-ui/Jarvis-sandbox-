@@ -54,35 +54,39 @@ class SwarmRuntime:
 
     def _recover_interrupted_tasks(self) -> None:
         """Convert checkpoints interrupted by a worker restart into retryable work."""
-        for task in self.store.list_tasks(limit=100):
-            if not isinstance(task, dict):
-                continue
-            subtasks = task.get("subtasks", [])
-            if not isinstance(subtasks, list):
-                continue
-            interrupted = [
-                item for item in subtasks
-                if isinstance(item, dict) and item.get("status") == "running"
-            ]
-            if task.get("status") != "running" and not interrupted:
-                continue
+        for offset in range(0, MAX_PERSISTED_TASKS, 100):
+            page = self.store.list_tasks(limit=100, offset=offset)
+            for task in page:
+                if not isinstance(task, dict):
+                    continue
+                subtasks = task.get("subtasks", [])
+                if not isinstance(subtasks, list):
+                    continue
+                interrupted = [
+                    item for item in subtasks
+                    if isinstance(item, dict) and item.get("status") == "running"
+                ]
+                if task.get("status") != "running" and not interrupted:
+                    continue
 
-            now = int(time.time())
-            for item in interrupted:
-                item["status"] = "blocked"
-                item["result"] = (
-                    "Execution interrupted by worker restart; safe to resume from this checkpoint."
+                now = int(time.time())
+                for item in interrupted:
+                    item["status"] = "blocked"
+                    item["result"] = (
+                        "Execution interrupted by worker restart; safe to resume from this checkpoint."
+                    )
+                    item["interrupted_at"] = now
+                task["status"] = "blocked"
+                task["recovery_state"] = "interrupted"
+                task["updated_at"] = now
+                self.store.save_task(task)
+                self.store.add_message(
+                    str(task.get("task_id", "")), "orchestrator", "team",
+                    f"Worker restart recovered task; {len(interrupted)} in-flight agent(s) "
+                    "were marked retryable. Completed agent checkpoints were preserved."
                 )
-                item["interrupted_at"] = now
-            task["status"] = "blocked"
-            task["recovery_state"] = "interrupted"
-            task["updated_at"] = now
-            self.store.save_task(task)
-            self.store.add_message(
-                str(task.get("task_id", "")), "orchestrator", "team",
-                f"Worker restart recovered task; {len(interrupted)} in-flight agent(s) "
-                "were marked retryable. Completed agent checkpoints were preserved."
-            )
+            if len(page) < 100:
+                break
 
     def _read_cpu_load_1m(self) -> float | None:
         try:

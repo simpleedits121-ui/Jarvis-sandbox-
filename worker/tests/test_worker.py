@@ -1205,6 +1205,26 @@ def test_swarm_restart_recovers_running_agents_and_preserves_completed_checkpoin
     assert len(recovery_messages) == 1
 
 
+def test_swarm_restart_recovers_interrupted_tasks_beyond_first_page(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    runtime = SwarmRuntime(tmp_path)
+    old_task = runtime.create_task("Recover an older task beyond the first page")
+    old_task["status"] = "running"
+    old_task["subtasks"][0]["status"] = "running"
+    runtime.store.save_task(old_task)
+    for index in range(100):
+        task = runtime.create_task(f"Newer task record {index:03d}")
+        task["created_at"] += index + 1
+        runtime.store.save_task(task)
+
+    restarted = SwarmRuntime(tmp_path)
+    recovered = restarted.get_task(old_task["task_id"])
+    assert recovered["status"] == "blocked"
+    assert recovered["subtasks"][0]["status"] == "blocked"
+    assert recovered["recovery_state"] == "interrupted"
+
+
 def test_swarm_retry_api_recovers_blocked_task():
     task = client.post("/api/v1/swarm/tasks", json={"goal": "Build a character"})
     task_id = task.json()["task_id"]
