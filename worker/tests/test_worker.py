@@ -358,6 +358,24 @@ def test_local_model_failure_never_calls_remote(monkeypatch):
     assert "local" in " ".join(result.get("worker_trace", [])).lower() or result.get("reply")
 
 
+def test_agent_config_persistence_is_atomic_private_and_local_only(tmp_path, monkeypatch):
+    import json
+    from jarvis_worker import agent
+
+    monkeypatch.setattr(agent, "CONFIG_ROOT", tmp_path / "private")
+    agent.save_config(tmp_path, {
+        "local_base_url": "http://127.0.0.1:8080/v1", "local_model": "qwen-local",
+        "remote_base_url": "https://ignored.example/v1", "remote_model": "ignored",
+        "remote_api_key": "never-persist-this",
+    })
+    path = agent.config_path(tmp_path)
+    saved = json.loads(path.read_text())
+    assert saved["local_model"] == "qwen-local"
+    assert saved["remote_api_key"] == ""
+    assert list(path.parent.glob("*.tmp")) == []
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
 def test_approved_delete_executes_only_after_approval():
     from pathlib import Path
     root = Path(__import__("jarvis_worker.main", fromlist=["APP_ROOT"]).APP_ROOT)

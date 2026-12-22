@@ -93,11 +93,19 @@ def save_config(root: Path, config: dict[str, str]) -> None:
         "remote_model": "",
         "remote_api_key": "",
     }
-    path.write_text(json.dumps(local_only, indent=2), encoding="utf-8")
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        path.chmod(stat.S_IRUSR | stat.S_IWUSR)
-    except OSError:
-        pass
+        with temporary.open("x", encoding="utf-8") as stream:
+            stream.write(json.dumps(local_only, indent=2))
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            temporary.chmod(stat.S_IRUSR | stat.S_IWUSR)
+        except OSError:
+            pass
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def public_config(config: dict[str, str]) -> dict[str, Any]:
