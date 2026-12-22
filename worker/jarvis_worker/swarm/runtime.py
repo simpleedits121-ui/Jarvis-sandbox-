@@ -397,9 +397,20 @@ class SwarmRuntime:
         # agent messages, memory entries, or task side effects.
         if task.get("status") in ("completed", "review"):
             return task
+        resume_notice = None
+        if task.get("status") == "blocked":
+            retry_count = task.get("retry_count", 0)
+            if isinstance(retry_count, bool) or not isinstance(retry_count, int) or retry_count < 0:
+                raise ValueError("Invalid task retry counter")
+            if retry_count >= 3:
+                raise ValueError("Task retry limit reached (3)")
+            task["retry_count"] = retry_count + 1
+            resume_notice = f"Resume {task['retry_count']} of 3 started; completed agent checkpoints will be preserved."
         task["status"] = "running"
         task["updated_at"] = int(time.time())
         self.store.save_task(task)
+        if resume_notice is not None:
+            self.store.add_message(task_id, "orchestrator", "team", resume_notice)
         # Execute the dependency graph in bounded waves. A downstream agent only
         # starts after every declared prerequisite has completed successfully.
         subtasks = task.get("subtasks", [])

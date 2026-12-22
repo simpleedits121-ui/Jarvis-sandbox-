@@ -949,6 +949,8 @@ def swarm_run_task(task_id: str, authorization: str | None = Header(default=None
         return SWARM.run_task(task_id)
     except KeyError:
         raise HTTPException(404, "Swarm task not found.")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
 
 @app.post("/api/v1/swarm/tasks/recover")
 def swarm_recover_tasks(req: SwarmBatchRunRequest,

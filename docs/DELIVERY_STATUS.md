@@ -17,6 +17,7 @@ This document describes the checked-in behavior of the Android app and local Ter
 - `GET /api/v1/agent/local-models`
 - `POST /api/v1/agent/chat`
 - `POST /api/v1/agent/tasks` creates a persistent swarm task under a 20-per-minute per-client limit and a 1,000-task storage cap. `GET /api/v1/agent/tasks/{task_id}`, `POST .../{task_id}/run`, and `POST .../{task_id}/retry` read, execute, and recover that same coordinator task. Pre-swarm saved task records remain readable and interrupted records become blocked.
+- Blocked task resumes, through either the run or retry route, consume a persisted three-attempt budget; a spent budget is returned as HTTP 409.
 - `GET /api/v1/skills`
 - `PUT /api/v1/skills/{skill_id}/state`
 - `GET /api/v1/projects?limit=50`

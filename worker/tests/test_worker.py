@@ -1159,6 +1159,19 @@ def test_swarm_retry_limit_and_state_validation(tmp_path):
     runtime.store.save_task(task)
     with pytest.raises(ValueError, match="retry limit"):
         runtime.retry_task(task["task_id"])
+    with pytest.raises(ValueError, match="retry limit"):
+        runtime.run_task(task["task_id"])
+
+
+def test_swarm_run_api_returns_conflict_when_blocked_task_retry_budget_is_spent():
+    task = client.post("/api/v1/swarm/tasks", json={"goal": "Check blocked task retry budget"}).json()
+    stored = SWARM.get_task(task["task_id"])
+    stored["status"] = "blocked"
+    stored["retry_count"] = 3
+    SWARM.store.save_task(stored)
+    response = client.post(f"/api/v1/swarm/tasks/{task['task_id']}/run")
+    assert response.status_code == 409
+    assert "retry limit" in response.json()["detail"]
 
 
 def test_swarm_restart_recovers_running_agents_and_preserves_completed_checkpoints(tmp_path, monkeypatch):
