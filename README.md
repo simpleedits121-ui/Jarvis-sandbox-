@@ -112,7 +112,7 @@ After a GLB export, Spatial Forge can load the saved file into an interactive Fi
 
 ## Local GGUF model discovery
 
-The Agent Console can query the configured OpenAI-compatible local inference server's `/models` endpoint, display discovered model IDs and let the user select one before saving settings. Discovery has a short timeout and never falls back to a cloud provider; an unavailable server is reported explicitly.
+The Agent Console can query the configured OpenAI-compatible local inference server's `/models` endpoint, display discovered model IDs and optional resource metadata, and select a default model. Optional chat, scene-planning and swarm-review routes can use different model IDs already served by the same endpoint; all calls share a single inference slot. Discovery has a short timeout and never falls back to a cloud provider; an unavailable server is reported explicitly.
 
 Model traffic is restricted to `localhost`, `127.0.0.1`, or `::1`; redirects are disabled and response size is bounded. The worker implements the OpenAI-compatible chat protocol used by llama.cpp servers, but this repository does not bundle llama.cpp or model weights. Actual GGUF inference depends on installing a compatible local server and a model that fits the device.
 

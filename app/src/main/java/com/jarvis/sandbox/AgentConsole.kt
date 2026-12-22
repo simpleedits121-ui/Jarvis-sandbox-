@@ -37,6 +37,9 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var localBase by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("http://127.0.0.1:8080/v1") }
     var localModel by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var chatModelRoute by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var sceneModelRoute by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var reviewModelRoute by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var detectedModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var detectedModelDetails by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var modelProbeStatus by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Local server not tested yet.") }
@@ -181,6 +184,10 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
                 result.onSuccess { json ->
                     localBase = json.optString("local_base_url", localBase)
                     localModel = json.optString("local_model", localModel)
+                    val routes = json.optJSONObject("model_routes")
+                    chatModelRoute = routes?.optString("chat", "") ?: ""
+                    sceneModelRoute = routes?.optString("scene", "") ?: ""
+                    reviewModelRoute = routes?.optString("review", "") ?: ""
                     configStatus = "Connected • ${json.optString("strategy", "local-only")}" 
                 }.onFailure { configStatus = "Worker unavailable: ${it.message}" }
                 busy = false
@@ -241,10 +248,15 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
         val token = workerToken
         val localUrl = localBase
         val localId = localModel
+        val routes = JSONObject()
+        chatModelRoute.trim().takeIf { it.isNotEmpty() }?.let { routes.put("chat", it) }
+        sceneModelRoute.trim().takeIf { it.isNotEmpty() }?.let { routes.put("scene", it) }
+        reviewModelRoute.trim().takeIf { it.isNotEmpty() }?.let { routes.put("review", it) }
         thread {
             val body = JSONObject()
                 .put("local_base_url", localUrl)
                 .put("local_model", localId)
+                .put("model_routes", routes)
             val result = runCatching { agentHttp(base, "/api/v1/agent/config", token, "POST", body, requestScope) }
             requestScope.post(mainHandler) {
                 result.onSuccess { json ->
@@ -373,6 +385,10 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
                     Text("LOCAL MODEL (GGUF SERVER)", color = Color(0xFF55D6FF), fontWeight = FontWeight.Bold, fontSize = 11.sp)
                     OutlinedTextField(localBase, { localBase = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Local OpenAI-compatible URL") }, singleLine = true)
                     OutlinedTextField(localModel, { localModel = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Local model ID") }, supportingText = { Text("Choose a discovered model or enter the ID reported by llama.cpp") }, singleLine = true)
+                    Text("Optional task routes override the default model ID. All routes use this loopback server and share one inference slot.", color = Color(0xFF91A4BC), fontSize = 10.sp)
+                    OutlinedTextField(chatModelRoute, { chatModelRoute = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Chat model ID (optional)") }, singleLine = true)
+                    OutlinedTextField(sceneModelRoute, { sceneModelRoute = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Scene planning model ID (optional)") }, singleLine = true)
+                    OutlinedTextField(reviewModelRoute, { reviewModelRoute = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Swarm review model ID (optional)") }, singleLine = true)
                     OutlinedButton(onClick = { discoverLocalModels() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Default.Refresh, null); Spacer(Modifier.width(7.dp)); Text("Discover local models")
                     }
@@ -384,6 +400,11 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
                             }
                             detectedModelDetails[modelId]?.let { detail ->
                                 Text(detail, Modifier.padding(start = 12.dp, bottom = 4.dp), color = Color(0xFF91A4BC), fontSize = 9.sp)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                                TextButton(onClick = { chatModelRoute = modelId }, enabled = !busy) { Text("Use for chat", fontSize = 9.sp) }
+                                TextButton(onClick = { sceneModelRoute = modelId }, enabled = !busy) { Text("Use for scenes", fontSize = 9.sp) }
+                                TextButton(onClick = { reviewModelRoute = modelId }, enabled = !busy) { Text("Use for review", fontSize = 9.sp) }
                             }
                         }
                     }

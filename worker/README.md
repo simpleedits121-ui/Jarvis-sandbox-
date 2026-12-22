@@ -58,13 +58,13 @@ Keep the server running, then in JARVIS Sandbox → Agent → Model settings set
 - Local URL: `http://127.0.0.1:8080/v1`
 - Local model ID: the model ID reported by that server (some servers accept `local-model`)
 
-This project does not bundle model weights or the llama.cpp executable. The helper launches a user-installed llama.cpp compatible server; it does not install a runtime or download model weights. CPU inference quality and speed depend on model size, quantization and available RAM. Runtime/model execution on a target Android device still needs to be verified with that device’s selected model.
+This project does not bundle model weights or the llama.cpp executable. The helper launches a user-installed llama.cpp compatible server; it does not install a runtime or download model weights. CPU inference quality and speed depend on model size, quantization and available RAM. Qwen2.5-0.5B-Instruct Q4_K_M was loaded and exercised through the worker API on the current Android ARM64 Termux device; see `docs/DELIVERY_STATUS.md` for measured results and limitations. Other devices and model files need their own resource checks.
 
 ## Local-only model routing
 
-Remote model fallback is disabled in this distribution. The worker calls only the configured local OpenAI-compatible endpoint. If that endpoint is unavailable, deterministic local workers remain available for the built-in scene recipe. The settings API ignores remote endpoint and key fields and does not persist or return remote credentials.
+Remote model fallback is disabled in this distribution. The worker calls only the configured local OpenAI-compatible endpoint. One default model ID can be overridden for chat, scene planning or swarm review; all routes share one inference slot. If a route is unavailable, deterministic local workers remain available for the built-in scene recipe. The settings API ignores remote endpoint and key fields and does not persist or return remote credentials.
 
-Scene requests through Agent create a persistent swarm task. The registered Spatial Forge skill claims a task-scoped geometry region, builds the scene, exports and structurally validates a GLB, records region progress, and releases the lease. The worker stores a versioned project record with artifact hash. The end-to-end test uses a mocked OpenAI-compatible adapter; it does not verify neural inference or a device-specific GGUF model.
+Scene requests through Agent create a persistent swarm task. The registered Spatial Forge skill claims a task-scoped geometry region, builds the scene, exports and structurally validates a GLB, records region progress, and releases the lease. The worker stores a versioned project record with artifact hash. The automated end-to-end test uses a mocked OpenAI-compatible adapter; real local Qwen inference was verified separately on the current Android device, but its weak tool planning fell back to the deterministic workshop recipe.
 
 Skill endpoints: `GET /api/v1/skills` lists the built-in trusted handlers and schemas; `PUT /api/v1/skills/{skill_id}/state` persists enable/disable state. Project endpoints: `GET /api/v1/projects`, `GET /api/v1/projects/{project_id}`, and `GET /api/v1/projects/{project_id}/artifact`.
 

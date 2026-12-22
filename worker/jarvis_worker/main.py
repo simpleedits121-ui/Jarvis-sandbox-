@@ -470,7 +470,7 @@ from .agent import (
     AgentChatRequest, AgentConfigRequest, ApprovalRequest, handle_chat,
     load_config, public_config, save_config, pending_dir, list_approvals,
     run_approved_action, probe_local_models, call_model, validate_local_model_url,
-    build_skill_registry,
+    build_skill_registry, normalize_model_routes, routed_model,
 )
 from .projects import ProjectCatalog
 
@@ -496,6 +496,14 @@ def update_agent_config(req: AgentConfigRequest, authorization: str | None = Hea
             except ValueError as exc:
                 raise HTTPException(400, str(exc))
         config[field] = value
+    # Older Android clients omit task routes; keep existing route settings when
+    # an older client saves only the default endpoint/model pair.
+    fields_set = getattr(req, "model_fields_set", getattr(req, "__fields_set__", set()))
+    if "model_routes" in fields_set:
+        try:
+            config["model_routes"] = normalize_model_routes(req.model_routes)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
     if req.clear_remote_key:
         config["remote_api_key"] = ""
     elif req.remote_api_key is not None and req.remote_api_key.strip():
@@ -800,7 +808,7 @@ class SwarmWorldFactRequest(BaseModel):
 async def _swarm_local_model_review(goal: str, reports: list[dict[str, str]]) -> str:
     config = load_config(APP_ROOT)
     base_url = config.get("local_base_url", "").strip()
-    model_id = config.get("local_model", "").strip()
+    model_id = routed_model(config, "review")
     if not base_url or not model_id:
         return ""
     messages = [
@@ -875,7 +883,7 @@ def swarm_resource_limits(authorization: str | None = Header(default=None)):
 def swarm_agents(authorization: str | None = Header(default=None)):
     auth(authorization)
     config = load_config(APP_ROOT)
-    mode = "local_model_supervised" if config.get("local_model") else "offline_coordination"
+    mode = "local_model_supervised" if routed_model(config, "review") else "offline_coordination"
     return {"agents": SWARM.agents(), "mode": mode}
 
 @app.get("/api/v1/swarm/agents/{agent_id}/lifecycle")

@@ -40,6 +40,7 @@ Use an empty actions array when no tool is needed. Never return shell commands, 
 class AgentConfigRequest(BaseModel):
     local_base_url: str = Field(default="http://127.0.0.1:8080/v1", max_length=300)
     local_model: str = Field(default="", max_length=200)
+    model_routes: dict[str, str] = Field(default_factory=dict)
     remote_base_url: str = Field(default="https://api.openai.com/v1", max_length=300)
     remote_model: str = Field(default="gpt-4o-mini", max_length=200)
     remote_api_key: str | None = Field(default=None, max_length=500)
@@ -54,6 +55,26 @@ class ApprovalRequest(BaseModel):
 
 
 CONFIG_ROOT = Path(os.environ.get("JARVIS_CONFIG_HOME", Path.home() / ".config" / "jarvis-sandbox")).resolve()
+MODEL_ROUTE_TYPES = {"chat", "scene", "review"}
+
+
+def normalize_model_routes(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict) or len(value) > len(MODEL_ROUTE_TYPES):
+        raise ValueError("Model routes must be an object with at most three task types")
+    normalized = {}
+    for task_type, model_id in value.items():
+        if (task_type not in MODEL_ROUTE_TYPES or not isinstance(model_id, str)
+                or len(model_id) > 200 or any(ord(character) < 32 or ord(character) == 127 for character in model_id)):
+            raise ValueError("Model routes support chat, scene, and review model IDs up to 200 characters")
+        model_id = model_id.strip()
+        if model_id:
+            normalized[task_type] = model_id
+    return normalized
+
+
+def routed_model(config: dict[str, Any], task_type: str) -> str:
+    routes = normalize_model_routes(config.get("model_routes", {}))
+    return routes.get(task_type, str(config.get("local_model", "")).strip())
 
 
 def config_path(root: Path) -> Path:
@@ -62,10 +83,11 @@ def config_path(root: Path) -> Path:
     return CONFIG_ROOT / "agent-settings.json"
 
 
-def load_config(root: Path) -> dict[str, str]:
+def load_config(root: Path) -> dict[str, Any]:
     defaults = {
         "local_base_url": os.environ.get("JARVIS_LOCAL_LLM_BASE_URL", "http://127.0.0.1:8080/v1"),
         "local_model": os.environ.get("JARVIS_LOCAL_LLM_MODEL", ""),
+        "model_routes": {},
         "remote_base_url": os.environ.get("JARVIS_REMOTE_LLM_BASE_URL", "https://api.openai.com/v1"),
         "remote_model": os.environ.get("JARVIS_REMOTE_LLM_MODEL", "gpt-4o-mini"),
         "remote_api_key": os.environ.get("JARVIS_REMOTE_LLM_API_KEY", ""),
@@ -75,6 +97,7 @@ def load_config(root: Path) -> dict[str, str]:
         for key in ("local_base_url", "local_model"):
             if key in saved:
                 defaults[key] = str(saved[key])
+        defaults["model_routes"] = normalize_model_routes(saved.get("model_routes", {}))
     except (OSError, ValueError, TypeError):
         pass
     # Never load a saved remote key in the local-only distribution.
@@ -84,11 +107,12 @@ def load_config(root: Path) -> dict[str, str]:
     return defaults
 
 
-def save_config(root: Path, config: dict[str, str]) -> None:
+def save_config(root: Path, config: dict[str, Any]) -> None:
     path = config_path(root)
     local_only = {
         "local_base_url": str(config.get("local_base_url", "")),
         "local_model": str(config.get("local_model", "")),
+        "model_routes": normalize_model_routes(config.get("model_routes", {})),
         "remote_base_url": "",
         "remote_model": "",
         "remote_api_key": "",
@@ -108,13 +132,15 @@ def save_config(root: Path, config: dict[str, str]) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def public_config(config: dict[str, str]) -> dict[str, Any]:
+def public_config(config: dict[str, Any]) -> dict[str, Any]:
+    routes = normalize_model_routes(config.get("model_routes", {}))
     return {
         "local_base_url": config["local_base_url"],
         "local_model": config["local_model"],
+        "model_routes": routes,
         "remote_base_url": "",
         "remote_model": "",
-        "local_configured": bool(config["local_base_url"] and config["local_model"]),
+        "local_configured": bool(config["local_base_url"] and (config["local_model"] or routes)),
         "remote_configured": False,
         "remote_key_set": False,
         "strategy": "local-only; deterministic fallback when no local model is configured",
@@ -660,6 +686,13 @@ def deterministic_fallback(root: Path, message: str, spatial_engine: SpatialEngi
 async def handle_chat(root: Path, request: AgentChatRequest, spatial_engine: SpatialEngine | None = None,
                       swarm_runtime: Any = None, task_id: str | None = None) -> dict[str, Any]:
     config = load_config(root)
+    lower_request = request.message.lower()
+    scene_request = (
+        any(word in lower_request for word in ("scene", "lab", "laboratory", "room", "environment", "studio", "workshop"))
+        and any(word in lower_request for word in ("create", "build", "make", "generate"))
+    )
+    task_type = "scene" if scene_request else "chat"
+    selected_model = routed_model(config, task_type)
     messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
     for item in request.history[-16:]:
         role = item.get("role", "")
@@ -669,8 +702,8 @@ async def handle_chat(root: Path, request: AgentChatRequest, spatial_engine: Spa
     messages.append({"role": "user", "content": request.message})
 
     providers = []
-    if config["local_base_url"] and config["local_model"]:
-        providers.append(("local", config["local_base_url"], config["local_model"], ""))
+    if config["local_base_url"] and selected_model:
+        providers.append(("local", config["local_base_url"], selected_model, ""))
     # JARVIS Sandbox is configured for local-only operation. Remote settings are
     # retained only for backwards-compatible config parsing and are never called.
 
@@ -692,8 +725,6 @@ async def handle_chat(root: Path, request: AgentChatRequest, spatial_engine: Spa
                     traces.append(f"Approval Worker: waiting for approval for {tool}")
                 else:
                     traces.append(f"{tool}: completed" if result.get("ok") else f"{tool}: failed")
-            scene_request = any(word in request.message.lower() for word in ("scene", "lab", "laboratory", "room", "environment", "studio", "workshop"))
-            scene_request = scene_request and any(word in request.message.lower() for word in ("create", "build", "make", "generate"))
             has_spatial_scene = any(
                 isinstance(row, dict) and isinstance(row.get("result"), dict)
                 and row["result"].get("type") == "spatial_scene" for row in results

@@ -108,6 +108,7 @@ def test_agent_config_does_not_return_api_key():
     response = client.post("/api/v1/agent/config", json={
         "local_base_url": "http://127.0.0.1:8080/v1",
         "local_model": "tiny-local",
+        "model_routes": {"chat": "fast-local", "scene": "qwen-scene", "review": "review-local"},
         "remote_base_url": "https://api.openai.com/v1",
         "remote_model": "gpt-4o-mini",
         "remote_api_key": "test-secret-key",
@@ -117,6 +118,14 @@ def test_agent_config_does_not_return_api_key():
     fetched = client.get("/api/v1/agent/config")
     assert fetched.status_code == 200
     assert fetched.json()["remote_key_set"] is False
+    assert fetched.json()["model_routes"] == {
+        "chat": "fast-local", "scene": "qwen-scene", "review": "review-local"
+    }
+    backward_compatible_save = client.post("/api/v1/agent/config", json={
+        "local_base_url": "http://127.0.0.1:8080/v1", "local_model": "tiny-local"
+    })
+    assert backward_compatible_save.status_code == 200
+    assert backward_compatible_save.json()["model_routes"] == fetched.json()["model_routes"]
     assert "test-secret-key" not in fetched.text
 
 def test_local_model_endpoint_is_loopback_only():
@@ -365,15 +374,64 @@ def test_agent_config_persistence_is_atomic_private_and_local_only(tmp_path, mon
     monkeypatch.setattr(agent, "CONFIG_ROOT", tmp_path / "private")
     agent.save_config(tmp_path, {
         "local_base_url": "http://127.0.0.1:8080/v1", "local_model": "qwen-local",
+        "model_routes": {"scene": "scene-model", "review": "review-model"},
         "remote_base_url": "https://ignored.example/v1", "remote_model": "ignored",
         "remote_api_key": "never-persist-this",
     })
     path = agent.config_path(tmp_path)
     saved = json.loads(path.read_text())
     assert saved["local_model"] == "qwen-local"
+    assert saved["model_routes"] == {"scene": "scene-model", "review": "review-model"}
     assert saved["remote_api_key"] == ""
     assert list(path.parent.glob("*.tmp")) == []
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_local_model_router_uses_task_specific_ids(monkeypatch, tmp_path):
+    import asyncio
+    from jarvis_worker import agent, main
+    from jarvis_worker.spatial import SpatialEngine
+
+    monkeypatch.setattr(agent, "CONFIG_ROOT", tmp_path / "private")
+    agent.save_config(tmp_path, {
+        "local_base_url": "http://127.0.0.1:8080/v1", "local_model": "default-model",
+        "model_routes": {"chat": "chat-model", "scene": "scene-model", "review": "review-model"},
+    })
+    calls = []
+
+    async def fake_call(base, model, key, messages):
+        calls.append(model)
+        return '{"reply":"Local route used","actions":[]}'
+
+    monkeypatch.setattr(agent, "call_model", fake_call)
+    monkeypatch.setattr(main, "call_model", fake_call)
+    chat = asyncio.run(agent.handle_chat(
+        tmp_path, agent.AgentChatRequest(message="Hello JARVIS")
+    ))
+    scene = asyncio.run(agent.handle_chat(
+        tmp_path, agent.AgentChatRequest(message="Create a workshop scene"),
+        spatial_engine=SpatialEngine(tmp_path),
+    ))
+    review = asyncio.run(main._swarm_local_model_review("Review this result", []))
+    assert calls == ["chat-model", "scene-model", "review-model"]
+    assert agent.routed_model({"local_model": "fallback", "model_routes": {"scene": ""}}, "scene") == "fallback"
+    assert chat["provider"] == "local"
+    assert scene["provider"] == "local"
+    assert review == '{"reply":"Local route used","actions":[]}'
+
+
+def test_local_model_routes_reject_unknown_task_types_and_overlong_ids():
+    from jarvis_worker.agent import normalize_model_routes
+
+    assert normalize_model_routes({"chat": " qwen ", "review": "reviewer"}) == {
+        "chat": "qwen", "review": "reviewer"
+    }
+    with pytest.raises(ValueError):
+        normalize_model_routes({"shell": "unsafe-route"})
+    with pytest.raises(ValueError):
+        normalize_model_routes({"scene": "x" * 201})
+    with pytest.raises(ValueError):
+        normalize_model_routes({"chat": "qwen\nwrong"})
 
 
 def test_approved_delete_executes_only_after_approval():

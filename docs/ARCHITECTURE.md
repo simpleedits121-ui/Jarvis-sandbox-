@@ -5,6 +5,7 @@
 - Android app: UI, worker connection, model settings, chat, approvals and file exchange.
 - Termux worker: local FastAPI gateway bound to loopback; owns the workspace and executes allow-listed tools.
 - Brain routing: optional local OpenAI-compatible GGUF endpoint; deterministic local worker recipe when no local model is configured or the endpoint fails. Remote inference is disabled in this distribution. `worker/run_local_gguf.sh` launches an installed llama.cpp compatible server with a loopback bind and conservative memory/context/thread checks.
+- Local model selection: one default model ID with optional `chat`, `scene`, and `review` route overrides. The IDs must already be served by the configured endpoint; all routes share one inference slot and do not trigger additional model loads.
 - CPU worker team: geometry, materials, world layout, cinematography/animation planning and quality validation. These are lightweight deterministic modules, not multiple large neural networks.
 - Blender adapter: creates a safe Blender Python scene script and OBJ/MTL preview. It can run a Blender CLI only if one is actually installed in Termux; Android Blender's app sandbox is not silently controlled.
 
@@ -27,6 +28,7 @@
 - Worker binds to localhost by default. LAN binding requires an access token.
 - Local model URLs are restricted to localhost/loopback, redirects are disabled, and inference responses are capped at 1 MiB before parsing.
 - Model settings are stored under Termux private home (`~/.config/jarvis-sandbox/agent-settings.json`) with owner-only permissions; remote credentials are not used or returned by this local-only distribution.
+- Model route names are limited to the three supported task types and validated before persistence; model IDs are treated as untrusted input and passed only as JSON data to the loopback endpoint.
 - Workspace uploads are copied in bounded chunks to a temporary file and atomically replace the destination only after the configured byte limit is satisfied.
 - Agent task and 3D job records use atomic same-directory replacement. Agent task creation is rate-limited and capped at 1,000 persisted records; interrupted task status is recovered as blocked.
 - Region builds validate the full rotated primitive bounds and terrain footprint/height envelope against the caller's live lease before committing the geometry batch.
