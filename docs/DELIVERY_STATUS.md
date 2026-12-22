@@ -45,6 +45,8 @@ Worker restart recovery now scans every page of the bounded 1,000-task store. Th
 
 Assembly also checks that the accepted handoff's producer and recipient still match the current owners of the two selected regions. A stale-owner rejection case and the full 140-test suite passed locally after this check.
 
+The Android Swarm Dashboard assembly and retry-budget controls passed the APK build, package/signature verification, and artifact upload workflow on commit `a4147ed` ([run 51134482204](https://github.com/simpleedits121-ui/Jarvis-sandbox-/actions/runs/51134482204)). The server-side retry-budget changes passed worker CI on `224da21` ([run 51134268511](https://github.com/simpleedits121-ui/Jarvis-sandbox-/actions/runs/51134268511)); the complete local worker suite passed 141 tests.
+
 ## Current limits
 
 - Real GGUF inference was verified in the current Android ARM64 Termux environment with Qwen2.5-0.5B-Instruct Q4_K_M and llama.cpp 1.2.0. Runtime and weights are installed separately and are not bundled in the repository. This small model is weak at general planning, and other target devices/models still need their own performance and memory checks.
