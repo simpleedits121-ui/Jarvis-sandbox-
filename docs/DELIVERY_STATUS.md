@@ -4,7 +4,7 @@ This document describes the checked-in behavior of the Android app and local Ter
 
 ## Available workflow
 
-1. In the Android **Agent** screen, set the local OpenAI-compatible endpoint and select an ID from `/models`. Only loopback endpoints are accepted. `llama-server` can expose a GGUF model through this interface, but JARVIS does not bundle that executable or model weights.
+1. In the Android **Agent** screen, set the local OpenAI-compatible endpoint and select an ID from `/models`. Discovery shows optional context, quantization, architecture, and size metadata when the server provides it. Only loopback endpoints are accepted. `llama-server` can expose a GGUF model through this interface, but JARVIS does not bundle that executable or model weights.
 2. Send a scene request. The worker sends it to the configured local chat-completions endpoint, with a 512-token output cap and a JSON Schema constrained plan. If no model answers, the supported deterministic room/lab/studio/workshop recipe can still run.
 3. Tool actions go through the persistent trusted skill registry. Skills validate argument types, lengths, required fields, enabled state, and permission grants. The Agent screen lists the built-ins and can enable or disable them. File deletion, overwrite, and Blender execution only enqueue user approvals.
 4. Scene construction creates a durable swarm task. The registered Spatial Forge skill claims a task-scoped geometry region, creates editable primitives/materials, exports a GLB, checks its GLB 2 header/version/declared length, marks the region complete, and releases the lease.

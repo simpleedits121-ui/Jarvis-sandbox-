@@ -672,13 +672,22 @@ def test_spatial_export_supports_all_primitive_types(tmp_path):
 def test_local_model_discovery_api_returns_model_ids(monkeypatch):
     async def fake_probe(base_url):
         assert base_url == "http://127.0.0.1:8080/v1"
-        return {"available": True, "models": ["qwen-local", "llama-local"], "count": 2}
+        return {
+            "available": True,
+            "models": ["qwen-local", "llama-local"],
+            "model_metadata": [{"id": "qwen-local", "context_length": 2048,
+                                "quantization": "Q4_K_M", "architecture": "qwen2",
+                                "size_bytes": 491400032, "capabilities": ["completion"]}],
+            "count": 2,
+        }
 
     monkeypatch.setattr("jarvis_worker.main.probe_local_models", fake_probe)
     response = client.get("/api/v1/agent/local-models")
     assert response.status_code == 200
     assert response.json()["available"] is True
     assert response.json()["models"] == ["qwen-local", "llama-local"]
+    assert response.json()["model_metadata"][0]["context_length"] == 2048
+    assert response.json()["model_metadata"][0]["quantization"] == "Q4_K_M"
 
 
 def test_local_model_discovery_api_reports_unavailable_without_cloud_fallback(monkeypatch):

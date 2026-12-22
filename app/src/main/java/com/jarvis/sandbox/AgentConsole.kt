@@ -38,6 +38,7 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
     var localBase by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("http://127.0.0.1:8080/v1") }
     var localModel by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var detectedModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var detectedModelDetails by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var modelProbeStatus by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Local server not tested yet.") }
     var configOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
     var configStatus by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Worker not checked. Start the Termux worker first.") }
@@ -207,6 +208,21 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
                         (0 until minOf(array.length(), 100)).mapNotNull { i ->
                             array.optString(i).takeIf { it.isNotBlank() }
                         }
+                    val metadata = json.optJSONArray("model_metadata")
+                    detectedModelDetails = if (metadata == null) emptyMap() else buildMap {
+                        for (i in 0 until minOf(metadata.length(), 100)) {
+                            val item = metadata.optJSONObject(i) ?: continue
+                            val id = item.optString("id")
+                            if (id.isBlank()) continue
+                            val parts = buildList {
+                                item.optInt("context_length", 0).takeIf { it > 0 }?.let { add("context $it") }
+                                item.optString("quantization").takeIf { it.isNotBlank() }?.let { add(it) }
+                                item.optString("architecture").takeIf { it.isNotBlank() }?.let { add(it) }
+                                item.optLong("size_bytes", 0).takeIf { it > 0 }?.let { add("${it / (1024 * 1024)} MiB") }
+                            }
+                            if (parts.isNotEmpty()) put(id, parts.joinToString(" • "))
+                        }
+                    }
                     modelProbeStatus = if (available) {
                         "Local server reachable • ${detectedModels.size} model IDs discovered"
                     } else {
@@ -362,8 +378,13 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
                     }
                     Text(modelProbeStatus, color = Color(0xFFB7C6D8), fontSize = 10.sp)
                     detectedModels.take(8).forEach { modelId ->
-                        TextButton(onClick = { localModel = modelId }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (localModel == modelId) "✓  $modelId" else modelId, color = Color(0xFF55D6FF))
+                        Column(Modifier.fillMaxWidth()) {
+                            TextButton(onClick = { localModel = modelId }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                                Text(if (localModel == modelId) "✓  $modelId" else modelId, color = Color(0xFF55D6FF))
+                            }
+                            detectedModelDetails[modelId]?.let { detail ->
+                                Text(detail, Modifier.padding(start = 12.dp, bottom = 4.dp), color = Color(0xFF91A4BC), fontSize = 9.sp)
+                            }
                         }
                     }
                     Text("100% local mode: this app does not send prompts or files to cloud AI services.", color = Color(0xFF91A4BC), fontSize = 10.sp)

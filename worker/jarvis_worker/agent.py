@@ -716,10 +716,40 @@ async def probe_local_models(base_url: str) -> dict[str, Any]:
         payload = response.json()
     rows = payload.get("data", []) if isinstance(payload, dict) else []
     models = []
+    metadata = []
     if isinstance(rows, list):
         for row in rows[:100]:
             if isinstance(row, dict):
                 model_id = row.get("id")
                 if isinstance(model_id, str) and model_id.strip():
-                    models.append(model_id.strip()[:200])
-    return {"available": True, "models": models, "count": len(models)}
+                    model_id = model_id.strip()[:200]
+                    models.append(model_id)
+                    # llama.cpp publishes useful resource metadata under `meta`; keep
+                    # this optional because other OpenAI-compatible servers vary.
+                    raw = row.get("meta") if isinstance(row.get("meta"), dict) else {}
+                    details: dict[str, Any] = {"id": model_id}
+                    for output, candidates, minimum, maximum in (
+                        ("context_length", ("n_ctx", "context_length"), 1, 1_000_000),
+                        ("training_context_length", ("n_ctx_train", "training_context_length"), 1, 1_000_000),
+                        ("parameter_count", ("n_params", "parameter_count"), 1, 10**15),
+                        ("size_bytes", ("size", "size_bytes"), 1, 10**15),
+                    ):
+                        value = next((raw.get(key) for key in candidates if raw.get(key) is not None), None)
+                        try:
+                            parsed = int(value)
+                        except (TypeError, ValueError, OverflowError):
+                            continue
+                        if minimum <= parsed <= maximum:
+                            details[output] = parsed
+                    for output, candidates in (
+                        ("quantization", ("ftype", "quantization", "general.file_type")),
+                        ("architecture", ("architecture", "general.architecture")),
+                    ):
+                        value = next((raw.get(key) for key in candidates if isinstance(raw.get(key), str)), None)
+                        if value:
+                            details[output] = value[:80]
+                    capabilities = row.get("capabilities")
+                    if isinstance(capabilities, list):
+                        details["capabilities"] = [item[:40] for item in capabilities[:16] if isinstance(item, str)]
+                    metadata.append(details)
+    return {"available": True, "models": models, "model_metadata": metadata, "count": len(models)}
