@@ -1,4 +1,4 @@
-# JARVIS Swarm Architecture (v0.3)
+# JARVIS Swarm Architecture (v0.4)
 
 ## Execution topology
 
@@ -28,6 +28,8 @@
 - Local model URLs are restricted to localhost/loopback, redirects are disabled, and inference responses are capped at 1 MiB before parsing.
 - Model settings are stored under Termux private home (`~/.config/jarvis-sandbox/agent-settings.json`) with owner-only permissions; remote credentials are not used or returned by this local-only distribution.
 - Workspace uploads are copied in bounded chunks to a temporary file and atomically replace the destination only after the configured byte limit is satisfied.
+- Agent task and 3D job records use atomic same-directory replacement. Agent task creation is rate-limited and capped at 1,000 persisted records; interrupted task status is recovered as blocked.
+- Region builds validate the full rotated primitive bounds and terrain footprint/height envelope against the caller's live lease before committing the geometry batch.
 - Model actions execute only through registered, schema-checked skills with permission grants. Skill activation is persisted; destructive tools can only create approval requests.
 
 ## Current limits
@@ -36,7 +38,7 @@
 - Remote inference is disabled in this distribution. A local OpenAI-compatible GGUF server is optional and is not bundled.
 - The automated end-to-end test uses a clearly identified mocked OpenAI-compatible test adapter. Separately, this Android ARM64 Termux environment ran llama.cpp 1.2.0 with Qwen2.5-0.5B-Instruct Q4_K_M and exercised real inference through the worker API; the small model produced weak/repetitive planning text. The runtime and weights remain external to the repository.
 - Most swarm specialists remain deterministic coordination/checklist workers. The Spatial Forge skill performs scene construction under a region lease; geometry, appearance, and quality workers verify persisted scene evidence. Planner, vision, research, security, and recovery roles do not yet run independent model-backed tool loops.
-- Model response streaming to the Android UI, background workflow jobs, and authenticated user identities beyond the optional shared worker token are not implemented. The worker applies in-memory per-client sliding-window limits to expensive chat, 3D-job, and character-generation routes; counters reset on restart.
+- Model response streaming to the Android UI, background workflow jobs, and authenticated user identities beyond the optional shared worker token are not implemented. The worker applies in-memory per-client sliding-window limits to agent chat, task creation, 3D-job, and character-generation routes; counters reset on restart.
 - Procedural scene workers currently create a starter room/lab and mannequin placeholder. They do not reconstruct a real person from a selfie, produce a professional humanoid rig or guarantee cinematic-quality rendering.
 - Android Blender may not expose its embedded Python to Termux. If no Blender CLI is available, the worker exports an OBJ preview and a Blender Python script for an app that supports importing/running them.
 
