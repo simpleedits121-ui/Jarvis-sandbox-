@@ -255,7 +255,7 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
             val body = JSONObject().put("message", prompt).put("history", history)
             val result = runCatching {
                 agentHttp(base, "/api/v1/agent/chat", token, "POST", body, requestScope,
-                    readTimeoutMs = 100_000)
+                    readTimeoutMs = 160_000)
             }
             requestScope.post(mainHandler) {
                 result.onSuccess { json ->
@@ -493,7 +493,7 @@ internal fun agentHttp(
     val connection = (URL(base + path).openConnection() as HttpURLConnection).apply {
         requestMethod = method
         connectTimeout = 5000
-        readTimeout = readTimeoutMs.coerceIn(5_000, 120_000)
+        readTimeout = readTimeoutMs.coerceIn(5_000, 180_000)
         setRequestProperty("Accept", "application/json")
         if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
         if (body != null) {
