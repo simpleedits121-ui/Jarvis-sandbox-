@@ -2232,6 +2232,20 @@ def test_swarm_assembly_requires_completed_regions_and_accepted_cross_agent_hand
     })
     assert acknowledged.status_code == 200 and acknowledged.json()["acknowledged"]
 
+    boundary_path = SWARM.store.root / "boundaries.json"
+    boundary_state = SWARM.store._read(boundary_path)
+    accepted_boundary = next(
+        row for row in boundary_state["boundaries"]
+        if row.get("boundary_id") == "assembly-shared-face"
+    )
+    accepted_boundary["agent_id"] = "rigging"
+    SWARM.store._write(boundary_path, boundary_state)
+    stale_handoff = client.post("/api/v1/swarm/regions/assemble", json=body)
+    assert stale_handoff.status_code == 409
+    assert "accepted boundary handoff" in stale_handoff.json()["detail"]
+
+    accepted_boundary["agent_id"] = "geometry"
+    SWARM.store._write(boundary_path, boundary_state)
     assembled = client.post("/api/v1/swarm/regions/assemble", json=body)
     assert assembled.status_code == 200, assembled.text
     result = assembled.json()

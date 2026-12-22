@@ -33,7 +33,7 @@
 - Agent task and 3D job records use atomic same-directory replacement. Agent task creation is rate-limited and capped at 1,000 persisted records; interrupted task status is recovered as blocked.
 - Worker restart recovery pages across the full 1,000-record swarm task cap. Agent execution-slot waits have a 60-second deadline and return timed-out work to the existing blocked-task recovery path.
 - Region builds validate the full rotated primitive bounds and terrain footprint/height envelope against the caller's live lease before committing the geometry batch.
-- Completed region records retain their leased bounds. The assembly endpoint verifies region ownership, completion, geometry bounds, and accepted shared-face handoffs between different owners, then atomically exports one editable GLB with region provenance.
+- Completed region records retain their leased bounds. The assembly endpoint verifies region ownership, completion, geometry bounds, and accepted shared-face handoffs whose producer/recipient still match the region owners, then atomically exports one editable GLB with region provenance.
 - Spatial objects retain stable IDs, owning worker, revision number and update provenance; scene revisions persist across restart and are embedded in GLB extras with the object metadata.
 - Model actions execute only through registered, schema-checked skills with permission grants. Skill activation is persisted; destructive tools can only create approval requests.
 

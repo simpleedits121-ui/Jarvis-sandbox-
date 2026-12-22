@@ -1269,6 +1269,12 @@ def swarm_assemble_regions(req: SwarmRegionAssemblyRequest,
                           and row.get("recipient_region_id") == right["region_id"])
                          or (row.get("region_id") == right["region_id"]
                              and row.get("recipient_region_id") == left["region_id"]))
+                    and ((row.get("region_id") == left["region_id"]
+                          and row.get("agent_id") == left.get("agent_id")
+                          and row.get("recipient_agent_id") == right.get("agent_id"))
+                         or (row.get("region_id") == right["region_id"]
+                             and row.get("agent_id") == right.get("agent_id")
+                             and row.get("recipient_agent_id") == left.get("agent_id")))
                     for row in SWARM.list_boundaries(status="accepted")
                 )
                 if not handoff:
