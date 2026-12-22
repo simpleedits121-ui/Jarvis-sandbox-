@@ -17,6 +17,25 @@ def test_health():
     assert r.status_code == 200
     assert r.json()["ok"] is True
 
+
+def test_worker_auth_validates_token_and_refuses_unauthenticated_network_binding(monkeypatch):
+    from fastapi import HTTPException
+    from jarvis_worker import main
+
+    monkeypatch.setattr(main, "HOST", "127.0.0.1")
+    monkeypatch.setattr(main, "ACCESS_TOKEN", "local-secret")
+    main.auth("Bearer local-secret")
+    with pytest.raises(HTTPException) as invalid:
+        main.auth("Bearer wrong")
+    assert invalid.value.status_code == 401
+
+    monkeypatch.setattr(main, "HOST", "0.0.0.0")
+    monkeypatch.setattr(main, "ACCESS_TOKEN", "")
+    with pytest.raises(HTTPException) as exposed:
+        main.auth(None)
+    assert exposed.value.status_code == 503
+
+
 def test_expensive_route_rate_limit_returns_retry_after(monkeypatch):
     from jarvis_worker import main
 

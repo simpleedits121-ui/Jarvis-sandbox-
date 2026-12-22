@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 import hashlib
+import hmac
 import json
 import math
 import os
@@ -144,7 +145,9 @@ def auth(authorization: str | None) -> None:
     # Loopback-only mode is safe for same-device use. Network binding requires a token.
     if HOST not in ("127.0.0.1", "localhost", "::1") and not ACCESS_TOKEN:
         raise HTTPException(503, "Set JARVIS_ACCESS_TOKEN before exposing the worker to a network.")
-    if ACCESS_TOKEN and authorization != f"Bearer {ACCESS_TOKEN}":
+    expected = f"Bearer {ACCESS_TOKEN}"
+    supplied = authorization or ""
+    if ACCESS_TOKEN and not hmac.compare_digest(supplied, expected):
         raise HTTPException(401, "Invalid worker token.")
 
 def safe_path(name: str) -> Path:

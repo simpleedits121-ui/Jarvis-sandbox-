@@ -26,6 +26,7 @@
 - Workspace paths are canonicalized and traversal is rejected.
 - Existing-file overwrites, deletion and Blender script execution require approval.
 - Worker binds to localhost by default. LAN binding requires an access token.
+- Configured bearer tokens are compared with a constant-time primitive; a non-loopback bind without a token is rejected.
 - Local model URLs are restricted to localhost/loopback, redirects are disabled, and inference responses are capped at 1 MiB before parsing.
 - Model settings are stored under Termux private home (`~/.config/jarvis-sandbox/agent-settings.json`) with owner-only permissions; remote credentials are not used or returned by this local-only distribution.
 - Model route names are limited to the three supported task types and validated before persistence; model IDs are treated as untrusted input and passed only as JSON data to the loopback endpoint.

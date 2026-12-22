@@ -27,7 +27,7 @@ This document describes the checked-in behavior of the Android app and local Ter
 - `POST /api/v1/swarm/regions/assemble` packages completed task-owned regions into an editable GLB, revalidates region bounds and requires accepted handoffs between adjacent regions with different owners. The export preserves provenance and does not weld meshes.
 - `GET /api/v1/swarm/tasks`, `GET /api/v1/swarm/regions/work`, and the existing lease, partition, build, boundary, recovery, and world-state APIs.
 
-All worker APIs except `/health` require the configured bearer token when one is set. Non-loopback worker binding is refused without `JARVIS_ACCESS_TOKEN`. Agent chat, task creation, task run/retry, 3D-job, and character-generation POST routes have per-client in-memory sliding-window limits (10, 20, 6, 3, 6, and 3 requests per minute respectively); these limits reset on worker restart and are not a substitute for per-user quotas.
+All worker APIs except `/health` require the configured bearer token when one is set; token comparison is constant-time. Non-loopback worker binding is refused without `JARVIS_ACCESS_TOKEN`. Agent chat, task creation, task run/retry, 3D-job, and character-generation POST routes have per-client in-memory sliding-window limits (10, 20, 6, 3, 6, and 3 requests per minute respectively); these limits reset on worker restart and are not a substitute for per-user quotas.
 
 Registered skill results are checked against their declared output schema before returning to the caller. A malformed result is reported as a generic skill failure and recorded as a failed audit event.
 
