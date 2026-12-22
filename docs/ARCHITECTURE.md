@@ -30,6 +30,7 @@
 - Workspace uploads are copied in bounded chunks to a temporary file and atomically replace the destination only after the configured byte limit is satisfied.
 - Agent task and 3D job records use atomic same-directory replacement. Agent task creation is rate-limited and capped at 1,000 persisted records; interrupted task status is recovered as blocked.
 - Region builds validate the full rotated primitive bounds and terrain footprint/height envelope against the caller's live lease before committing the geometry batch.
+- Spatial objects retain stable IDs, owning worker, revision number and update provenance; scene revisions persist across restart and are embedded in GLB extras with the object metadata.
 - Model actions execute only through registered, schema-checked skills with permission grants. Skill activation is persisted; destructive tools can only create approval requests.
 
 ## Current limits
