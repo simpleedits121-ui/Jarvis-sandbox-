@@ -318,7 +318,7 @@ def get_3d_output(job_id: str, filename: str, authorization: str | None = Header
 from .agent import (
     AgentChatRequest, AgentConfigRequest, ApprovalRequest, handle_chat,
     load_config, public_config, save_config, pending_dir, list_approvals,
-    run_approved_action, probe_local_models, call_model,
+    run_approved_action, probe_local_models, call_model, validate_local_model_url,
 )
 
 @app.get("/api/v1/agent/config")
@@ -332,8 +332,11 @@ def update_agent_config(req: AgentConfigRequest, authorization: str | None = Hea
     config = load_config(APP_ROOT)
     for field in ("local_base_url", "local_model", "remote_base_url", "remote_model"):
         value = getattr(req, field).strip()
-        if field.endswith("base_url") and value and not value.startswith(("http://", "https://")):
-            raise HTTPException(400, f"{field} must start with http:// or https://")
+        if field == "local_base_url" and value:
+            try:
+                value = validate_local_model_url(value)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
         config[field] = value
     if req.clear_remote_key:
         config["remote_api_key"] = ""

@@ -11,6 +11,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import HTTPException
@@ -111,21 +112,52 @@ def public_config(config: dict[str, str]) -> dict[str, Any]:
 
 
 def _chat_url(base: str) -> str:
-    base = base.rstrip("/")
+    base = validate_local_model_url(base).rstrip("/")
     if base.endswith("/chat/completions"):
         return base
     return base + "/chat/completions"
 
 
-async def call_model(base: str, model: str, api_key: str, messages: list[dict[str, str]]) -> str:
+MAX_MODEL_RESPONSE_BYTES = 1024 * 1024
+
+
+def validate_local_model_url(base: str) -> str:
+    """Allow model traffic only to a loopback server on the same device."""
+    candidate = (base or "").strip().rstrip("/")
+    try:
+        parsed = urlsplit(candidate)
+        hostname = (parsed.hostname or "").lower()
+        port = parsed.port
+    except ValueError:
+        raise ValueError("Local model URL is invalid")
+    if (parsed.scheme not in {"http", "https"}
+            or hostname not in {"127.0.0.1", "localhost", "::1"}
+            or parsed.username is not None or parsed.password is not None
+            or parsed.query or parsed.fragment):
+        raise ValueError("Local model URL must target the same device (localhost or loopback)")
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError("Local model URL port is invalid")
+    return candidate
+
+
+async def call_model(base: str, model: str, api_key: str, messages: list[dict[str, str]],
+                     transport: httpx.AsyncBaseTransport | None = None) -> str:
+    """Call an OpenAI-compatible local inference server (for example llama.cpp)."""
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     payload = {"model": model, "messages": messages, "temperature": 0.2}
-    async with httpx.AsyncClient(timeout=httpx.Timeout(75.0, connect=8.0)) as client:
-        response = await client.post(_chat_url(base), headers=headers, json=payload)
-        response.raise_for_status()
-        data = response.json()
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(75.0, connect=8.0), follow_redirects=False, transport=transport
+    ) as client:
+        async with client.stream("POST", _chat_url(base), headers=headers, json=payload) as response:
+            response.raise_for_status()
+            chunks = bytearray()
+            async for chunk in response.aiter_bytes():
+                if len(chunks) + len(chunk) > MAX_MODEL_RESPONSE_BYTES:
+                    raise ValueError("Local model response exceeded the 1 MiB limit")
+                chunks.extend(chunk)
+            data = json.loads(chunks)
     return str(data["choices"][0]["message"].get("content") or "")
 
 
@@ -458,7 +490,7 @@ def deterministic_fallback(root: Path, message: str, spatial_engine: SpatialEngi
     if any(x in lower for x in ("list files", "show files", "workspace files")):
         result = execute_tool(root, "list_workspace", {})
         return {"reply": "Here is the current worker workspace.", "provider": "local_worker_fallback", "actions": [result], "worker_trace": ["Workspace Worker: listed local files"]}
-    return {"reply": "The local worker gateway is running, but no AI model answered this request. Start a local OpenAI-compatible GGUF server and set its model name, or configure a remote model API key for automatic fallback. I can still run the built-in CPU scene recipe when you ask me to create a room, lab, studio or environment.",
+    return {"reply": "The local worker gateway is running, but no local AI model answered this request. Start a local OpenAI-compatible GGUF server and set its model name. Cloud fallback is disabled; the built-in CPU scene recipe remains available for rooms, labs, studios and environments.",
             "provider": "local_worker_fallback", "actions": [],
             "worker_trace": ["Local model: unavailable or not configured", "Remote model: unavailable or not configured", "Safe deterministic workers: ready"]}
 
@@ -519,9 +551,7 @@ async def handle_chat(root: Path, request: AgentChatRequest, spatial_engine: Spa
 
 async def probe_local_models(base_url: str) -> dict[str, Any]:
     """Discover model IDs from an OpenAI-compatible local inference server."""
-    base = (base_url or "").strip().rstrip("/")
-    if not base.startswith(("http://", "https://")):
-        raise ValueError("Local model URL must use http:// or https://")
+    base = validate_local_model_url(base_url)
     endpoint = base if base.endswith("/models") else base + "/models"
     timeout = httpx.Timeout(6.0, connect=2.0)
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:

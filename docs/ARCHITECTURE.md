@@ -24,6 +24,7 @@
 - Workspace paths are canonicalized and traversal is rejected.
 - Existing-file overwrites, deletion and Blender script execution require approval.
 - Worker binds to localhost by default. LAN binding requires an access token.
+- Local model URLs are restricted to localhost/loopback, redirects are disabled, and inference responses are capped at 1 MiB before parsing.
 - Model settings are stored under Termux private home (`~/.config/jarvis-sandbox/agent-settings.json`) with owner-only permissions; remote credentials are not used or returned by this local-only distribution.
 - Workspace uploads are copied in bounded chunks to a temporary file and atomically replace the destination only after the configured byte limit is satisfied.
 

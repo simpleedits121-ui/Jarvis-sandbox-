@@ -67,6 +67,43 @@ def test_agent_config_does_not_return_api_key():
     assert fetched.json()["remote_key_set"] is False
     assert "test-secret-key" not in fetched.text
 
+def test_local_model_endpoint_is_loopback_only():
+    response = client.post("/api/v1/agent/config", json={
+        "local_base_url": "https://example.com/v1", "local_model": "model",
+    })
+    assert response.status_code == 400
+    assert "same device" in response.json()["detail"]
+
+def test_openai_compatible_local_adapter_executes_request_and_bounds_response():
+    import asyncio
+    from jarvis_worker.agent import call_model
+
+    seen = []
+    class LocalModelTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            seen.append(request)
+            return httpx.Response(200, json={
+                "choices": [{"message": {"content": '{"reply":"Built it","actions":[]}'}}]
+            })
+
+    result = asyncio.run(call_model(
+        "http://127.0.0.1:8080/v1", "qwen-local", "",
+        [{"role": "user", "content": "Create a scene"}], transport=LocalModelTransport(),
+    ))
+    assert result == '{"reply":"Built it","actions":[]}'
+    assert str(seen[0].url) == "http://127.0.0.1:8080/v1/chat/completions"
+    assert b"qwen-local" in seen[0].content
+
+    class OversizedModelTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            return httpx.Response(200, content=b" " * (1024 * 1024 + 1))
+
+    with pytest.raises(ValueError, match="1 MiB"):
+        asyncio.run(call_model(
+            "http://localhost:8080/v1", "qwen-local", "",
+            [{"role": "user", "content": "x"}], transport=OversizedModelTransport(),
+        ))
+
 
 def test_cpu_worker_creates_scene_package_without_model():
     response = client.post("/api/v1/agent/chat", json={
