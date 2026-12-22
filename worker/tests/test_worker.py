@@ -24,6 +24,25 @@ def test_safe_commands_and_file_lifecycle():
     assert client.post("/api/v1/commands", json={"command": "rm sample.txt"}).status_code == 409
     assert client.post("/api/v1/commands", json={"command": "rm sample.txt", "confirm": True}).status_code == 200
 
+def test_workspace_upload_streams_and_rejects_oversize_without_replacing_existing(monkeypatch):
+    from pathlib import Path
+    from jarvis_worker import main
+
+    root = Path(main.APP_ROOT)
+    target = root / "streamed-upload.bin"
+    target.write_bytes(b"original")
+    monkeypatch.setattr(main, "MAX_WORKSPACE_UPLOAD_BYTES", 4)
+
+    accepted = client.post("/api/v1/files", files={"file": ("streamed-upload.bin", b"four", "application/octet-stream")})
+    assert accepted.status_code == 200
+    assert accepted.json()["size"] == 4
+    assert target.read_bytes() == b"four"
+
+    rejected = client.post("/api/v1/files", files={"file": ("streamed-upload.bin", b"five!", "application/octet-stream")})
+    assert rejected.status_code == 413
+    assert target.read_bytes() == b"four"
+    assert not list(root.glob(".streamed-upload.bin.*.upload"))
+
 def test_reject_path_traversal_and_arbitrary_shell():
     assert client.get("/api/v1/files/..%2Fsecret").status_code in (400, 404)
     assert client.post("/api/v1/commands", json={"command": "sh -c id"}).status_code == 403

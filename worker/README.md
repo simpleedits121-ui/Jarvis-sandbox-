@@ -28,6 +28,7 @@ The Python virtual environment is kept under Termux's private home. Generated pr
 - Specialized lightweight workers: geometry, materials, world layout, cinematography/animation plan and quality validation.
 - Scene outputs: `scene_preview.obj`, `scene_preview.mtl`, `scene_spec.json`, `scene.py`, and a README.
 - Approval queue: deletion, overwriting an existing file and Blender script execution require explicit approval in the Android Agent screen.
+- Workspace file uploads stream in 1 MiB chunks, enforce a 100 MiB cap, and replace an existing file atomically only after the full upload passes validation.
 - No unrestricted shell tool is exposed to the model.
 
 ## Connect a local GGUF model
@@ -45,9 +46,9 @@ The exact command and available flags depend on the llama.cpp build you install.
 
 This project does not bundle model weights or claim a GGUF runtime is already installed. CPU inference quality and speed depend on model size, quantization and available RAM.
 
-## Optional remote fallback
+## Local-only model routing
 
-In Agent → Model settings, enter an OpenAI-compatible endpoint, model ID and your own API key. The key is saved under Termux private home at `~/.config/jarvis-sandbox/agent-settings.json` with owner-only file permissions; it is not stored in shared Downloads and is never returned by the config API. Remote model usage may incur provider charges. If the local model fails, the router tries this remote endpoint. If both are unavailable, deterministic local workers remain available for the built-in scene recipe.
+Remote model fallback is disabled in this distribution. The worker calls only the configured local OpenAI-compatible endpoint. If that endpoint is unavailable, deterministic local workers remain available for the built-in scene recipe. The settings API ignores remote endpoint and key fields and does not persist or return remote credentials.
 
 ## Blender / Android limitation
 

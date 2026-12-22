@@ -20,6 +20,8 @@ APP_ROOT = Path(os.environ.get("JARVIS_WORKSPACE", Path.home() / "storage" / "do
 UPLOADS = APP_ROOT / "uploads"
 OUTPUTS = APP_ROOT / "outputs"
 JOBS = APP_ROOT / "jobs"
+MAX_WORKSPACE_UPLOAD_BYTES = 100 * 1024 * 1024
+UPLOAD_CHUNK_BYTES = 1024 * 1024
 for folder in (APP_ROOT, UPLOADS, OUTPUTS, JOBS):
     folder.mkdir(parents=True, exist_ok=True)
 
@@ -101,11 +103,25 @@ async def upload_file(file: UploadFile = File(...), authorization: str | None = 
     raw_name = Path(file.filename or "upload.bin").name
     name = re.sub(r"[^A-Za-z0-9._ -]", "_", raw_name).strip(" .")[:128] or "upload.bin"
     target = safe_path(name)
-    data = await file.read()
-    if len(data) > 100 * 1024 * 1024:
-        raise HTTPException(413, "Maximum upload size is 100 MB.")
-    target.write_bytes(data)
-    return {"name": target.name, "size": len(data)}
+    # Stream into a same-directory temporary file. This keeps memory bounded and
+    # ensures a rejected upload cannot truncate a previously uploaded asset.
+    temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.upload")
+    size = 0
+    try:
+        with temporary.open("xb") as stream:
+            while True:
+                chunk = await file.read(UPLOAD_CHUNK_BYTES)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > MAX_WORKSPACE_UPLOAD_BYTES:
+                    raise HTTPException(413, "Maximum upload size is 100 MB.")
+                stream.write(chunk)
+        temporary.replace(target)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    return {"name": target.name, "size": size}
 
 @app.get("/api/v1/files/{name}")
 def read_file(name: str, authorization: str | None = Header(default=None)):
