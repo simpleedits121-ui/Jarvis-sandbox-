@@ -158,7 +158,7 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
         val queued = tasks.filter { it.status == "queued" }.take(5)
         if (queued.isEmpty() || busy) return
         busy = true
-        status = "Running ${queued.size} queued tasks with a shared four-agent resource limit…"
+        status = "Running ${queued.size} queued tasks under the worker's current shared resource limit…"
         thread {
             val payload = JSONObject().put("task_ids", JSONArray().apply {
                 queued.forEach { put(it.id) }
