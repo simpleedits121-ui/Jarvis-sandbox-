@@ -4,7 +4,7 @@
 
 - Android app: UI, worker connection, model settings, chat, approvals and file exchange.
 - Termux worker: local FastAPI gateway bound to loopback; owns the workspace and executes allow-listed tools.
-- Brain routing: optional local OpenAI-compatible GGUF endpoint; deterministic local worker recipe when no local model is configured or the endpoint fails. Remote inference is disabled in this distribution.
+- Brain routing: optional local OpenAI-compatible GGUF endpoint; deterministic local worker recipe when no local model is configured or the endpoint fails. Remote inference is disabled in this distribution. `worker/run_local_gguf.sh` launches an installed llama.cpp compatible server with a loopback bind and conservative memory/context/thread checks.
 - CPU worker team: geometry, materials, world layout, cinematography/animation planning and quality validation. These are lightweight deterministic modules, not multiple large neural networks.
 - Blender adapter: creates a safe Blender Python scene script and OBJ/MTL preview. It can run a Blender CLI only if one is actually installed in Termux; Android Blender's app sandbox is not silently controlled.
 
@@ -32,7 +32,7 @@
 
 ## Current limits
 
-- No GGUF weights or inference binary are bundled. A local OpenAI-compatible inference server must be installed separately to activate the local model brain.
+- No GGUF weights or inference binary are bundled. A llama.cpp compatible server and model must be installed separately; the Termux launcher starts that server and checks local resource preconditions before JARVIS connects.
 - Remote inference is disabled in this distribution. A local OpenAI-compatible GGUF server is optional and is not bundled.
 - The end-to-end test uses a clearly identified mocked OpenAI-compatible test adapter; no local GGUF model or inference binary is present in this environment, so actual model weights and device inference speed have not been verified here.
 - Most swarm specialists remain deterministic coordination/checklist workers. The Spatial Forge skill performs scene construction under a region lease; geometry, appearance, and quality workers verify persisted scene evidence. Planner, vision, research, security, and recovery roles do not yet run independent model-backed tool loops.

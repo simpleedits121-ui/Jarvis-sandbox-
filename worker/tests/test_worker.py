@@ -29,6 +29,44 @@ def test_expensive_route_rate_limit_returns_retry_after(monkeypatch):
     with main._rate_lock:
         main._rate_events.clear()
 
+def test_android_gguf_launcher_checks_resources_and_binds_loopback(tmp_path):
+    import os
+    import subprocess
+    from pathlib import Path
+
+    worker_dir = Path(__file__).resolve().parents[1]
+    model = tmp_path / "tiny.gguf"
+    model.write_bytes(b"gguf-test-model" * 100)
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text("MemAvailable: 1000000 kB\n", encoding="utf-8")
+    capture = tmp_path / "server-args"
+    server = tmp_path / "llama-server"
+    server.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE_FILE\"\n", encoding="utf-8")
+    server.chmod(0o700)
+    environment = {
+        **os.environ,
+        "JARVIS_GGUF_MODEL": str(model),
+        "JARVIS_LLAMA_SERVER_BIN": str(server),
+        "JARVIS_MEMINFO_PATH": str(meminfo),
+        "JARVIS_LLAMA_THREADS": "6",
+        "CAPTURE_FILE": str(capture),
+    }
+
+    started = subprocess.run(["bash", str(worker_dir / "run_local_gguf.sh")], env=environment,
+                             capture_output=True, text=True, check=False, timeout=5)
+    assert started.returncode == 0, started.stderr
+    arguments = capture.read_text(encoding="utf-8").splitlines()
+    assert arguments[arguments.index("--host") + 1] == "127.0.0.1"
+    assert arguments[arguments.index("--threads") + 1] == "4"
+    assert arguments[arguments.index("--ctx-size") + 1] == "2048"
+    assert arguments[arguments.index("-m") + 1] == str(model)
+
+    meminfo.write_text("MemAvailable: 1 kB\n", encoding="utf-8")
+    rejected = subprocess.run(["bash", str(worker_dir / "run_local_gguf.sh")], env=environment,
+                              capture_output=True, text=True, check=False, timeout=5)
+    assert rejected.returncode == 2
+    assert "insufficient available memory" in rejected.stderr
+
 def test_safe_commands_and_file_lifecycle():
     assert client.post("/api/v1/commands", json={"command": "touch sample.txt"}).status_code == 200
     assert client.post("/api/v1/commands", json={"command": "write sample.txt hello"}).status_code == 200

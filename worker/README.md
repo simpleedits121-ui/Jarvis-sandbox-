@@ -33,18 +33,21 @@ The Python virtual environment is kept under Termux's private home. Generated pr
 
 ## Connect a local GGUF model
 
-Run a local inference server on the same phone that exposes an OpenAI-compatible `/v1/chat/completions` endpoint. For example, if you already have a compatible `llama-server` binary and a GGUF model, its command is typically similar to:
+Run a local inference server on the same phone that exposes an OpenAI-compatible `/v1/chat/completions` endpoint. With a compatible `llama-server` binary installed, launch it through the repository helper:
 
 ```bash
-llama-server -m /path/to/model.gguf --host 127.0.0.1 --port 8080
+cd ~/storage/downloads/JarvisSandbox/worker
+JARVIS_GGUF_MODEL="$HOME/models/qwen-local-q4.gguf" bash run_local_gguf.sh
 ```
 
-The exact command and available flags depend on the llama.cpp build you install. In JARVIS Sandbox → Agent → Model settings, set:
+The helper checks the model file, llama-server executable, context and thread settings, and available memory before starting the server. It binds only to `127.0.0.1`, defaults to a 2048 token context, at most four CPU threads and CPU inference. You can set `JARVIS_LLAMA_CONTEXT` (512–8192), `JARVIS_LLAMA_THREADS` (1–8), `JARVIS_LLAMA_PORT`, and `JARVIS_LLAMA_SERVER_BIN` for a compatible build. It requires available memory of at least 120% of the GGUF file size; this is a conservative preflight estimate, not a guarantee that a model will fit because context/KV cache and runtime overhead vary by architecture.
+
+Keep the server running, then in JARVIS Sandbox → Agent → Model settings set:
 
 - Local URL: `http://127.0.0.1:8080/v1`
 - Local model ID: the model ID reported by that server (some servers accept `local-model`)
 
-This project does not bundle model weights or claim a GGUF runtime is already installed. CPU inference quality and speed depend on model size, quantization and available RAM.
+This project does not bundle model weights or the llama.cpp executable. The helper launches a user-installed llama.cpp compatible server; it does not install a runtime or download model weights. CPU inference quality and speed depend on model size, quantization and available RAM. Runtime/model execution on a target Android device still needs to be verified with that device’s selected model.
 
 ## Local-only model routing
 
