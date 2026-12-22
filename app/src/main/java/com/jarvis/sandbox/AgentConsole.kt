@@ -28,6 +28,7 @@ import kotlin.concurrent.thread
 
 private data class AgentChatLine(val role: String, val content: String)
 private data class AgentApproval(val id: String, val action: String, val reason: String)
+private data class AgentSkill(val id: String, val name: String, val description: String, val enabled: Boolean)
 
 @Composable
 fun AgentScreen(workerUrl: String, workerToken: String) {
@@ -40,6 +41,8 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
     var modelProbeStatus by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Local server not tested yet.") }
     var configOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
     var configStatus by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Worker not checked. Start the Termux worker first.") }
+    var skills by remember { mutableStateOf<List<AgentSkill>>(emptyList()) }
+    var skillsStatus by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Checking registered skills…") }
     var busy by remember { mutableStateOf(false) }
     var input by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var provider by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("No model selected") }
@@ -131,6 +134,42 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
         }
     }
 
+    fun refreshSkills() {
+        val base = workerUrl
+        val token = workerToken
+        thread {
+            val result = runCatching { agentHttp(base, "/api/v1/skills", token, "GET", requestScope = requestScope) }
+            requestScope.post(mainHandler) {
+                result.onSuccess { json ->
+                    val rows = json.optJSONArray("skills")
+                    skills = if (rows == null) emptyList() else buildList {
+                        for (index in 0 until rows.length()) {
+                            val row = rows.optJSONObject(index) ?: continue
+                            add(AgentSkill(row.optString("skill_id"), row.optString("name"),
+                                row.optString("description"), row.optBoolean("enabled", true)))
+                        }
+                    }
+                    skillsStatus = "${skills.size} trusted built-in skills registered"
+                }.onFailure { skillsStatus = "Skill registry unavailable: ${it.message}" }
+            }
+        }
+    }
+
+    fun setSkillEnabled(skill: AgentSkill, enabled: Boolean) {
+        val base = workerUrl
+        val token = workerToken
+        thread {
+            val result = runCatching {
+                agentHttp(base, "/api/v1/skills/${skill.id}/state", token, "PUT",
+                    JSONObject().put("enabled", enabled), requestScope)
+            }
+            requestScope.post(mainHandler) {
+                result.onSuccess { refreshSkills() }
+                    .onFailure { skillsStatus = "Could not update ${skill.name}: ${it.message}" }
+            }
+        }
+    }
+
     fun loadConfig() {
         busy = true
         val base = workerUrl
@@ -146,6 +185,7 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
                 busy = false
             }
             if (requestScope.isActive) refreshApprovals()
+            if (requestScope.isActive) refreshSkills()
         }
     }
 
@@ -315,6 +355,23 @@ fun AgentScreen(workerUrl: String, workerToken: String) {
                     Text("100% local mode: this app does not send prompts or files to cloud AI services.", color = Color(0xFF91A4BC), fontSize = 10.sp)
                     Button(onClick = { saveConfig() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Save local model settings") }
                 }
+            }
+        }
+
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111B2B))) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Text("TRUSTED SKILLS", color = Color(0xFF55D6FF), fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                Text(skillsStatus, color = Color(0xFF91A4BC), fontSize = 10.sp)
+                skills.forEach { skill ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(skill.name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text(skill.description, color = Color(0xFF91A4BC), fontSize = 10.sp)
+                        }
+                        Switch(checked = skill.enabled, onCheckedChange = { setSkillEnabled(skill, it) }, enabled = !busy)
+                    }
+                }
+                Text("Only bundled, registered handlers run. Destructive tools still require approval.", color = Color(0xFF91A4BC), fontSize = 10.sp)
             }
         }
 

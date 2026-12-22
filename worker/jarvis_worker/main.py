@@ -319,7 +319,11 @@ from .agent import (
     AgentChatRequest, AgentConfigRequest, ApprovalRequest, handle_chat,
     load_config, public_config, save_config, pending_dir, list_approvals,
     run_approved_action, probe_local_models, call_model, validate_local_model_url,
+    build_skill_registry,
 )
+
+class SkillStateRequest(BaseModel):
+    enabled: bool
 
 @app.get("/api/v1/agent/config")
 def get_agent_config(authorization: str | None = Header(default=None)):
@@ -358,6 +362,23 @@ async def discover_agent_local_models(authorization: str | None = Header(default
 async def agent_chat(req: AgentChatRequest, authorization: str | None = Header(default=None)):
     auth(authorization)
     return await handle_chat(APP_ROOT, req, spatial_engine=SPATIAL)
+
+@app.get("/api/v1/skills")
+def list_skills(authorization: str | None = Header(default=None)):
+    auth(authorization)
+    return {"skills": build_skill_registry(APP_ROOT, SPATIAL).list()}
+
+@app.put("/api/v1/skills/{skill_id}/state")
+def update_skill_state(skill_id: str, req: SkillStateRequest,
+                       authorization: str | None = Header(default=None)):
+    auth(authorization)
+    registry = build_skill_registry(APP_ROOT, SPATIAL)
+    try:
+        return {"skill": registry.set_enabled(skill_id, req.enabled)}
+    except KeyError:
+        raise HTTPException(404, "Skill not found.")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 @app.get("/api/v1/agent/approvals")
 def get_agent_approvals(authorization: str | None = Header(default=None)):

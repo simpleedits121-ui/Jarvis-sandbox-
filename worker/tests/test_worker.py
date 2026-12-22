@@ -104,6 +104,48 @@ def test_openai_compatible_local_adapter_executes_request_and_bounds_response():
             [{"role": "user", "content": "x"}], transport=OversizedModelTransport(),
         ))
 
+def test_skill_registry_enforces_schema_permissions_and_persists_enablement(tmp_path):
+    import json
+    from jarvis_worker.agent import build_skill_registry
+
+    registry = build_skill_registry(tmp_path)
+    denied = registry.execute("create_text_file", {"name": "safe.txt", "content": "x"}, set())
+    assert denied["ok"] is False
+    assert denied["error"] == "Skill permission denied"
+
+    invalid = registry.execute("create_text_file", {
+        "name": "safe.txt", "content": "x", "extra": "ignored?"
+    }, {"workspace.write"})
+    assert invalid["ok"] is False
+    assert invalid["error"] == "Unknown skill argument"
+
+    created = registry.execute("create_text_file", {
+        "name": "safe.txt", "content": "persisted"
+    }, {"workspace.write"})
+    assert created["ok"] is True
+    assert (tmp_path / "safe.txt").read_text() == "persisted"
+
+    registry.set_enabled("create_text_file", False)
+    reopened = build_skill_registry(tmp_path)
+    disabled = reopened.execute("create_text_file", {
+        "name": "blocked.txt", "content": "no"
+    }, {"workspace.write"})
+    assert disabled["ok"] is False
+    assert not (tmp_path / "blocked.txt").exists()
+    audit = json.loads((tmp_path / "skill-audit.json").read_text())
+    assert [row["status"] for row in audit] == ["denied", "invalid", "completed", "denied"]
+
+def test_skill_management_api_lists_and_disables_registered_skill():
+    skills = client.get("/api/v1/skills")
+    assert skills.status_code == 200
+    rows = skills.json()["skills"]
+    assert {row["skill_id"] for row in rows} >= {"create_spatial_scene", "delete_file"}
+    skill = client.put("/api/v1/skills/create_text_file/state", json={"enabled": False})
+    assert skill.status_code == 200
+    assert skill.json()["skill"]["enabled"] is False
+    restored = client.put("/api/v1/skills/create_text_file/state", json={"enabled": True})
+    assert restored.status_code == 200
+
 
 def test_cpu_worker_creates_scene_package_without_model():
     response = client.post("/api/v1/agent/chat", json={

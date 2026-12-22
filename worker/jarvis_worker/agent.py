@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from .workers import build_scene_project
 from .spatial import SpatialEngine
 from .spatial.export import export_scene
+from .skills import Skill, SkillRegistry
 
 SYSTEM_PROMPT = """You are JARVIS, the director of a CPU-first Android production worker swarm.
 You do not pretend to control Android apps unless a registered tool does so. You can delegate safe tasks to local workers.
@@ -426,7 +427,8 @@ def build_spatial_scene(root: Path, name: str, description: str,
     }
 
 
-def execute_tool(root: Path, tool: str, args: dict[str, Any], spatial_engine: SpatialEngine | None = None) -> dict[str, Any]:
+def _execute_tool_impl(root: Path, tool: str, args: dict[str, Any],
+                       spatial_engine: SpatialEngine | None = None) -> dict[str, Any]:
     if tool == "list_workspace":
         rows = []
         for p in sorted(root.iterdir(), key=lambda x: x.name.lower()):
@@ -471,6 +473,56 @@ def execute_tool(root: Path, tool: str, args: dict[str, Any], spatial_engine: Sp
                                   "Execute the generated Blender scene script. This may create or overwrite a .blend project file.")
         return {"ok": True, "pending_approval": approval, "result": "Blender execution requires your approval."}
     return {"ok": False, "result": f"Tool not allowed: {tool}"}
+
+
+def build_skill_registry(root: Path, spatial_engine: SpatialEngine | None = None) -> SkillRegistry:
+    registry = SkillRegistry(root)
+    output_schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+
+    def add(skill_id: str, name: str, description: str, permission: str,
+            properties: dict[str, Any], required: tuple[str, ...], timeout: int = 15) -> None:
+        schema = {"type": "object", "properties": properties, "required": list(required),
+                  "additionalProperties": False, "maxProperties": 8}
+        registry.register(Skill(
+            skill_id=skill_id, name=name, description=description, version="1.0.0",
+            input_schema=schema, output_schema=output_schema,
+            required_permissions=(permission,), timeout_seconds=timeout,
+            documentation=f"Built-in local skill {skill_id}; runs only its registered JARVIS handler.",
+            handler=lambda arguments, skill_id=skill_id: _execute_tool_impl(
+                root, skill_id, arguments, spatial_engine
+            ),
+        ))
+
+    string = lambda maximum: {"type": "string", "maxLength": maximum}
+    add("list_workspace", "List workspace", "List top-level workspace files.",
+        "workspace.read", {}, ())
+    add("read_text_file", "Read text file", "Read a bounded text file inside the workspace.",
+        "workspace.read", {"name": string(300)}, ("name",))
+    add("create_text_file", "Create text file", "Create a text file; overwrites require approval.",
+        "workspace.write", {"name": string(300), "content": string(128 * 1024)},
+        ("name", "content"))
+    add("create_blender_scene", "Create Blender package", "Build a Blender script and OBJ preview package.",
+        "scene.construct", {"name": string(100), "description": string(1000)}, (), 30)
+    add("create_spatial_scene", "Construct Spatial Forge scene", "Create editable primitives and export a GLB.",
+        "scene.construct", {"name": string(100), "description": string(1000),
+                            "objects": {"type": "array", "maxItems": 32}}, (), 45)
+    add("delete_file", "Request file deletion", "Queue a user approval before deleting a workspace file.",
+        "approval.request", {"name": string(300)}, ("name",))
+    add("run_blender_project", "Request Blender execution", "Queue approval before running a generated Blender script.",
+        "approval.request", {"name": string(300)}, ("name",), 5)
+    return registry
+
+
+AGENT_SKILL_PERMISSIONS = {
+    "workspace.read", "workspace.write", "scene.construct", "approval.request",
+}
+
+
+def execute_tool(root: Path, tool: str, args: dict[str, Any],
+                 spatial_engine: SpatialEngine | None = None) -> dict[str, Any]:
+    return build_skill_registry(root, spatial_engine).execute(
+        tool, args, AGENT_SKILL_PERMISSIONS
+    )
 
 
 def deterministic_fallback(root: Path, message: str, spatial_engine: SpatialEngine | None = None) -> dict[str, Any]:
