@@ -23,7 +23,7 @@ import org.json.JSONArray
 import kotlin.concurrent.thread
 
 private data class SwarmAgentUi(val id: String, val name: String, val role: String, val objective: String)
-private data class SwarmTaskUi(val id: String, val goal: String, val status: String, val subtasks: Int, val done: Int, val review: String)
+private data class SwarmTaskUi(val id: String, val goal: String, val status: String, val retryCount: Int, val subtasks: Int, val done: Int, val review: String)
 private data class SwarmRegionUi(val id: String, val taskId: String, val agent: String, val status: String, val progress: Int, val note: String)
 
 @Composable
@@ -53,7 +53,7 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
                 val t = agentHttp(workerUrl, "/api/v1/swarm/tasks?limit=30", workerToken, "GET", requestScope = requestScope).optJSONArray("tasks")
                 val r = agentHttp(workerUrl, "/api/v1/swarm/regions/work", workerToken, "GET", requestScope = requestScope).optJSONArray("regions")
                 val aa = buildList { if (a != null) for (i in 0 until a.length()) { val x = a.optJSONObject(i) ?: continue; add(SwarmAgentUi(x.optString("agent_id"), x.optString("name"), x.optString("role"), x.optString("objective"))) } }
-                val tt = buildList { if (t != null) for (i in 0 until t.length()) { val x = t.optJSONObject(i) ?: continue; val s = x.optJSONArray("subtasks"); var count = 0; var done = 0; if (s != null) for (j in 0 until s.length()) { count++; if (s.optJSONObject(j)?.optString("status") == "completed") done++ }; add(SwarmTaskUi(x.optString("task_id"), x.optString("goal"), x.optString("status"), count, done, x.optJSONObject("review")?.optString("note") ?: "")) } }
+                val tt = buildList { if (t != null) for (i in 0 until t.length()) { val x = t.optJSONObject(i) ?: continue; val s = x.optJSONArray("subtasks"); var count = 0; var done = 0; if (s != null) for (j in 0 until s.length()) { count++; if (s.optJSONObject(j)?.optString("status") == "completed") done++ }; add(SwarmTaskUi(x.optString("task_id"), x.optString("goal"), x.optString("status"), x.optInt("retry_count").coerceIn(0, 3), count, done, x.optJSONObject("review")?.optString("note") ?: "")) } }
                 val rr = buildList { if (r != null) for (i in 0 until r.length()) { val x = r.optJSONObject(i) ?: continue; add(SwarmRegionUi(x.optString("region_id"), x.optString("task_id"), x.optString("agent_id"), x.optString("status"), x.optInt("progress").coerceIn(0, 100), x.optString("note"))) } }
                 Triple(aa, tt, rr)
             }
@@ -245,8 +245,9 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
                             AssistChip(onClick = {}, label = { Text(task.status.uppercase()) })
                             Spacer(Modifier.width(8.dp)); Text("${task.done}/${task.subtasks} agents complete", color = Color(0xFF91A4BC), fontSize = 10.sp)
                         }
+                        if (task.status == "blocked") Text("Recovery attempts used: ${task.retryCount}/3", color = Color(0xFFB7C6D8), fontSize = 10.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = { runTask(task) }, enabled = !busy && task.status != "review", modifier = Modifier.weight(1f)) { Text("Run team") }
+                            Button(onClick = { runTask(task) }, enabled = !busy && task.status != "review" && (task.status != "blocked" || task.retryCount < 3), modifier = Modifier.weight(1f)) { Text(if (task.status == "blocked") "Resume task" else "Run team") }
                             OutlinedButton(onClick = { selectedTaskId = task.id; taskDetail = task.review.ifBlank { "No review report yet." }.take(12000) }, modifier = Modifier.weight(1f)) { Text("Details") }
                         }
                         val completedRegions = regions.count { it.taskId == task.id && it.status == "complete" && it.progress == 100 }
