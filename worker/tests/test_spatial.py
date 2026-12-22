@@ -62,6 +62,8 @@ def test_spatial_revisions_and_exported_provenance_survive_restart(tmp_path):
     data = target.read_bytes()
     json_length = struct.unpack_from("<I", data, 12)[0]
     document = json.loads(data[20:20 + json_length].decode().strip())
+    assert document["extras"]["scene_id"] == "main"
+    assert document["extras"]["scene_version"] == reopened.snapshot()["scene"]["version"]
     assert document["nodes"][0]["extras"]["id"] == created["id"]
     assert document["nodes"][0]["extras"]["region"] == "world/0/0/0"
     assert document["nodes"][0]["extras"]["revision"] == 2

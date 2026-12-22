@@ -257,7 +257,12 @@ def export_scene(scene: dict[str, Any], destination: Path) -> dict[str, int]:
 
     while len(blob) % 4:
         blob.append(0)
+    scene_version = scene.get("version", 1) if isinstance(scene, dict) else 1
+    if isinstance(scene_version, bool) or not isinstance(scene_version, int) or scene_version < 1:
+        scene_version = 1
+    scene_id = scene.get("scene_id", "main") if isinstance(scene, dict) else "main"
     document = {"asset":{"version":"2.0","generator":"JARVIS Spatial Forge local GLB exporter"},
+                "extras":{"scene_id":str(scene_id)[:128],"scene_version":scene_version},
                 "scene":0,"scenes":[{"nodes":list(range(len(nodes)))}],"nodes":nodes,"meshes":meshes,
                 "materials":materials,"buffers":[{"byteLength":len(blob)}],
                 "bufferViews":buffer_views,"accessors":accessors}
