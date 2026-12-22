@@ -16,7 +16,7 @@ This document describes the checked-in behavior of the Android app and local Ter
 - `GET|POST /api/v1/agent/config`
 - `GET /api/v1/agent/local-models`
 - `POST /api/v1/agent/chat`
-- `POST /api/v1/agent/tasks` persists task records; `GET /api/v1/agent/tasks/{task_id}` reloads UUID-validated records after restart and marks interrupted `running` records blocked for retry.
+- `POST /api/v1/agent/tasks` persists task records under a 20-per-minute per-client limit and a 1,000-record storage cap; `GET /api/v1/agent/tasks/{task_id}` reloads UUID-validated records after restart and marks interrupted `running` records blocked for retry.
 - `GET /api/v1/skills`
 - `PUT /api/v1/skills/{skill_id}/state`
 - `GET /api/v1/projects?limit=50`
@@ -35,7 +35,7 @@ On 2026-12-22, this Android ARM64 Termux environment also ran a real local infer
 
 The 0.5B model’s text and tool arguments were weak; schema constrained output guarantees shape, not sound planning. The workshop geometry came from the registered deterministic Spatial Forge recipe selected from the request, not from the model designing a reliable object plan. This verifies real model loading and routing plus the integrated construction pipeline; it does not establish high-quality reasoning from this small model. The live check exercised the worker HTTP API; Android UI behavior is separately build-verified, not manually exercised against this server in the UI.
 
-The Python worker suite passed 131 tests on commit `caa9476` in GitHub Actions with Python 3.12 ([run 51118141868](https://github.com/simpleedits121-ui/Jarvis-sandbox-/actions/runs/51118141868)). Coverage includes local model metadata parsing, atomic private model settings and worker job records, persisted agent-task recovery (including corrupt records and symlinks), and full rotated primitive and terrain height checks against region leases. The worker workflow reported one upstream Starlette/AnyIO deprecation warning. The Android APK workflow passed the latest app-changing source commit `3d6bed9` ([run 51113766615](https://github.com/simpleedits121-ui/Jarvis-sandbox-/actions/runs/51113766615)); later commits changed only worker code, tests, and documentation. The Android APK workflow also passed on the preceding timeout change (`e242b4a`, [run 51112941680](https://github.com/simpleedits121-ui/Jarvis-sandbox-/actions/runs/51112941680)).
+The Python worker suite passed 132 tests on commit `8c27ba8` in GitHub Actions with Python 3.12 ([run 51118666574](https://github.com/simpleedits121-ui/Jarvis-sandbox-/actions/runs/51118666574)). Coverage includes local model metadata parsing, atomic private model settings and worker job records, persisted agent-task recovery (including corrupt records and symlinks), task storage/rate caps, and full rotated primitive and terrain height checks against region leases. The worker workflow reported one upstream Starlette/AnyIO deprecation warning. The Android APK workflow passed the latest app-changing source commit `3d6bed9` ([run 51113766615](https://github.com/simpleedits121-ui/Jarvis-sandbox-/actions/runs/51113766615)); later commits changed only worker code, tests, and documentation. The Android APK workflow also passed on the preceding timeout change (`e242b4a`, [run 51112941680](https://github.com/simpleedits121-ui/Jarvis-sandbox-/actions/runs/51112941680)).
 
 ## Current limits
 
