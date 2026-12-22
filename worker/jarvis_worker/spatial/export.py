@@ -238,8 +238,22 @@ def export_scene(scene: dict[str, Any], destination: Path) -> dict[str, int]:
         mesh_index = len(meshes)
         meshes.append({"name":str(obj.get("name","Object"))[:64],
                        "primitives":[{"attributes":{"POSITION":pa,"NORMAL":na},"indices":ia,"material":mi}]})
-        nodes.append({"name":str(obj.get("name","Object"))[:64],"mesh":mesh_index,
-                      "translation":position,"rotation":_quaternion(rotation),"scale":scale})
+        node = {"name":str(obj.get("name","Object"))[:64],"mesh":mesh_index,
+                "translation":position,"rotation":_quaternion(rotation),"scale":scale}
+        metadata = {}
+        for key in ("id", "region", "owner", "revision", "updated_by"):
+            value = obj.get(key)
+            if isinstance(value, str):
+                metadata[key] = value[:128]
+            elif isinstance(value, int) and not isinstance(value, bool):
+                metadata[key] = value
+        for key in ("created_at", "updated_at"):
+            value = obj.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                metadata[key] = value
+        if metadata:
+            node["extras"] = metadata
+        nodes.append(node)
 
     while len(blob) % 4:
         blob.append(0)

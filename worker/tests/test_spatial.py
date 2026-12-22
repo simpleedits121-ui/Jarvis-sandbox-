@@ -30,6 +30,43 @@ def test_scene_persists(tmp_path):
     reopened=SpatialEngine(tmp_path)
     assert len(reopened.snapshot()["scene"]["objects"])==9
 
+
+def test_spatial_revisions_and_exported_provenance_survive_restart(tmp_path):
+    import json
+    import struct
+    from jarvis_worker.spatial.export import export_scene
+
+    engine = SpatialEngine(tmp_path)
+    created = engine.operation({
+        "operation": "create_primitive", "type": "cube", "name": "VersionedPart",
+        "parameters": {"size": [0.5, 0.5, 0.5]},
+        "transform": {"position": [1, 2, 3]}, "region": "world/0/0/0", "worker": "geometry",
+    })
+    assert created["revision"] == 1
+    assert created["owner"] == "geometry"
+    first_version = engine.snapshot()["scene"]["version"]
+    updated = engine.operation({
+        "operation": "transform", "object_id": created["id"],
+        "transform": {"position": [2, 2, 3]}, "worker": "spatial_editor",
+    })
+    assert updated["revision"] == 2
+    assert updated["updated_by"] == "spatial_editor"
+    assert engine.snapshot()["scene"]["version"] == first_version + 1
+
+    reopened = SpatialEngine(tmp_path)
+    obj = reopened.snapshot()["scene"]["objects"][0]
+    assert obj["id"] == created["id"]
+    assert obj["revision"] == 2
+    target = tmp_path / "versioned.glb"
+    export_scene(reopened.snapshot()["scene"], target)
+    data = target.read_bytes()
+    json_length = struct.unpack_from("<I", data, 12)[0]
+    document = json.loads(data[20:20 + json_length].decode().strip())
+    assert document["nodes"][0]["extras"]["id"] == created["id"]
+    assert document["nodes"][0]["extras"]["region"] == "world/0/0/0"
+    assert document["nodes"][0]["extras"]["revision"] == 2
+    assert document["nodes"][0]["extras"]["owner"] == "geometry"
+
 def test_concurrent_scene_writes_are_serialized_and_persisted(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     engine = SpatialEngine(tmp_path)

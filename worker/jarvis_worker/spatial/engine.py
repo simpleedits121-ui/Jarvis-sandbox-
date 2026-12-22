@@ -46,6 +46,10 @@ class SpatialEngine:
         self.scene_path=self.root/"scene.json"
         self.log_path=self.root/"construction.json"
         self.scene=self._load(self.scene_path, {"scene_id":"main","objects":[],"version":1})
+        if (isinstance(self.scene.get("version"), bool)
+                or not isinstance(self.scene.get("version"), int)
+                or self.scene["version"] < 1):
+            self.scene["version"] = 1
         if not isinstance(self.scene.get("objects"), list):
             self.scene["objects"] = []
         else:
@@ -72,6 +76,18 @@ class SpatialEngine:
         self.log["events"].append({"id":str(uuid.uuid4()),"time":time.time(),"worker":worker,
             "action":action,"detail":detail,"object_id":obj,"state":"completed"})
         self.log["events"]=self.log["events"][-500:]
+    def _created_metadata(self,obj,worker):
+        now=time.time()
+        worker=str(worker)[:64]
+        obj.update({"revision":1,"owner":worker,"updated_by":worker,
+                    "created_at":now,"updated_at":now})
+    def _updated_metadata(self,obj,worker):
+        revision=obj.get("revision",0)
+        if isinstance(revision,bool) or not isinstance(revision,int) or revision < 0:
+            revision=0
+        worker=str(worker)[:64]
+        obj.update({"revision":revision+1,"updated_by":worker,"updated_at":time.time()})
+        self.scene["version"]+=1
     @_serialized
     def operation(self,op:dict[str,Any]):
         if not isinstance(op, dict):
@@ -104,10 +120,13 @@ class SpatialEngine:
                  "world_origin_x":position[0],"world_origin_z":position[2]},
                  "material":{"base_color":[0.32,0.48,0.25,1],"roughness":0.95},
                  "region":op.get("region","general"),"parent":op.get("parent")}
+            worker=op.get("worker","builder")
+            self._created_metadata(obj,worker)
             if len(self.scene["objects"])>=MAX_SCENE_OBJECTS:
                 raise ValueError(f"Scene object limit reached ({MAX_SCENE_OBJECTS})")
             self.scene["objects"].append(obj)
-            self._event(op.get("worker","builder"),"generate_terrain",
+            self.scene["version"]+=1
+            self._event(worker,"generate_terrain",
                         f"Generated {resolution}x{resolution} terrain grid",obj["id"])
             self._save()
             return obj
@@ -132,9 +151,12 @@ class SpatialEngine:
                  "scale":scale,
                  "material":{"base_color":[0.65,0.72,0.82,1],"roughness":0.7},
                  "region":op.get("region","general"),"parent":op.get("parent")}
+            worker=op.get("worker","builder")
+            self._created_metadata(obj,worker)
             if len(self.scene["objects"]) >= MAX_SCENE_OBJECTS:
                 raise ValueError(f"Scene object limit reached ({MAX_SCENE_OBJECTS})")
-            self.scene["objects"].append(obj); self._event(op.get("worker","builder"),"place",f"Placed {typ} {name}",obj["id"])
+            self.scene["objects"].append(obj); self.scene["version"]+=1
+            self._event(worker,"place",f"Placed {typ} {name}",obj["id"])
             self._save(); return obj
         if kind in ("transform","assign_material","rename","delete"):
             oid=op.get("object_id")
@@ -186,7 +208,12 @@ class SpatialEngine:
                 obj["material"]={"base_color":validated_color,"roughness":max(0.0,min(1.0,roughness))}
             elif kind=="rename": obj["name"]=str(op.get("name","Object"))[:64]
             else: self.scene["objects"].remove(obj)
-            self._event(op.get("worker","builder"),kind,f"{kind} {obj['name']}",oid); self._save(); return obj
+            worker=op.get("worker","builder")
+            if kind=="delete":
+                self.scene["version"]+=1
+            else:
+                self._updated_metadata(obj,worker)
+            self._event(worker,kind,f"{kind} {obj['name']}",oid); self._save(); return obj
         raise ValueError("Unknown operation")
     @_serialized
     def build_demo(self,goal:str):
