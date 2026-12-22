@@ -24,7 +24,7 @@ import kotlin.concurrent.thread
 
 private data class SwarmAgentUi(val id: String, val name: String, val role: String, val objective: String)
 private data class SwarmTaskUi(val id: String, val goal: String, val status: String, val subtasks: Int, val done: Int, val review: String)
-private data class SwarmRegionUi(val id: String, val agent: String, val status: String, val progress: Int, val note: String)
+private data class SwarmRegionUi(val id: String, val taskId: String, val agent: String, val status: String, val progress: Int, val note: String)
 
 @Composable
 fun SwarmDashboard(workerUrl: String, workerToken: String) {
@@ -40,6 +40,9 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
     var taskDetail by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var forgeStatus by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Generate the v0.6 smooth-mesh anime character build locally.") }
     var forgeUrl by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var assemblyStatus by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var assemblyUrl by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var assemblyTaskId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     val context = LocalContext.current
 
     fun refresh() {
@@ -51,7 +54,7 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
                 val r = agentHttp(workerUrl, "/api/v1/swarm/regions/work", workerToken, "GET", requestScope = requestScope).optJSONArray("regions")
                 val aa = buildList { if (a != null) for (i in 0 until a.length()) { val x = a.optJSONObject(i) ?: continue; add(SwarmAgentUi(x.optString("agent_id"), x.optString("name"), x.optString("role"), x.optString("objective"))) } }
                 val tt = buildList { if (t != null) for (i in 0 until t.length()) { val x = t.optJSONObject(i) ?: continue; val s = x.optJSONArray("subtasks"); var count = 0; var done = 0; if (s != null) for (j in 0 until s.length()) { count++; if (s.optJSONObject(j)?.optString("status") == "completed") done++ }; add(SwarmTaskUi(x.optString("task_id"), x.optString("goal"), x.optString("status"), count, done, x.optJSONObject("review")?.optString("note") ?: "")) } }
-                val rr = buildList { if (r != null) for (i in 0 until r.length()) { val x = r.optJSONObject(i) ?: continue; add(SwarmRegionUi(x.optString("region_id"), x.optString("agent_id"), x.optString("status"), x.optInt("progress").coerceIn(0, 100), x.optString("note"))) } }
+                val rr = buildList { if (r != null) for (i in 0 until r.length()) { val x = r.optJSONObject(i) ?: continue; add(SwarmRegionUi(x.optString("region_id"), x.optString("task_id"), x.optString("agent_id"), x.optString("status"), x.optInt("progress").coerceIn(0, 100), x.optString("note"))) } }
                 Triple(aa, tt, rr)
             }
             requestScope.postMain {
@@ -115,6 +118,36 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
                         "Local model review finished • visual inspection still pending"
                     else "Offline coordination finished • configure a local model for reasoning"
                 }.onFailure { status = "Run failed: ${it.message}" }
+                busy = false
+                refresh()
+            }
+        }
+    }
+
+    fun assembleTaskRegions(task: SwarmTaskUi) {
+        val completed = regions.filter { it.taskId == task.id && it.status == "complete" && it.progress == 100 }
+        if (busy || completed.isEmpty() || completed.size > 64) return
+        busy = true
+        assemblyTaskId = task.id
+        assemblyStatus = "Validating ${completed.size} completed regions…"
+        assemblyUrl = ""
+        thread {
+            val payload = JSONObject().put("task_id", task.id).put("region_ids", JSONArray().apply {
+                completed.forEach { put(it.id) }
+            })
+            val result = runCatching {
+                agentHttp(workerUrl, "/api/v1/swarm/regions/assemble", workerToken, "POST", payload, requestScope = requestScope)
+            }
+            requestScope.postMain {
+                result.onSuccess { json ->
+                    val projectId = json.optJSONObject("project")?.optString("project_id")?.takeIf { it.isNotBlank() } ?: task.id
+                    assemblyUrl = "/api/v1/projects/$projectId/artifact"
+                    val artifact = json.optJSONObject("artifact")
+                    assemblyStatus = "Assembly ready • ${artifact?.optInt("object_count") ?: 0} objects • meshes remain separate"
+                    status = "Validated ${completed.size} region(s) and saved the assembled GLB"
+                }.onFailure {
+                    assemblyStatus = "Assembly failed: ${it.message ?: "worker rejected the regions"}"
+                }
                 busy = false
                 refresh()
             }
@@ -215,6 +248,17 @@ fun SwarmDashboard(workerUrl: String, workerToken: String) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = { runTask(task) }, enabled = !busy && task.status != "review", modifier = Modifier.weight(1f)) { Text("Run team") }
                             OutlinedButton(onClick = { selectedTaskId = task.id; taskDetail = task.review.ifBlank { "No review report yet." }.take(12000) }, modifier = Modifier.weight(1f)) { Text("Details") }
+                        }
+                        val completedRegions = regions.count { it.taskId == task.id && it.status == "complete" && it.progress == 100 }
+                        OutlinedButton(onClick = { assembleTaskRegions(task) }, enabled = !busy && completedRegions in 1..64, modifier = Modifier.fillMaxWidth()) {
+                            Text("Assemble $completedRegions completed region(s)")
+                        }
+                        if (assemblyTaskId == task.id && assemblyStatus.isNotBlank() && assemblyUrl.isBlank()) Text(assemblyStatus, color = Color(0xFFB7C6D8), fontSize = 10.sp)
+                        if (assemblyTaskId == task.id && assemblyUrl.isNotBlank()) {
+                            Text(assemblyStatus, color = Color(0xFFB7C6D8), fontSize = 10.sp)
+                            OutlinedButton(onClick = {
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(workerUrl.trimEnd('/') + assemblyUrl))) }
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Open assembled GLB") }
                         }
                     }
                 }
