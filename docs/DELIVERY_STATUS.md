@@ -24,7 +24,7 @@ This document describes the checked-in behavior of the Android app and local Ter
 - `POST /api/v1/swarm/regions/schedule` partitions a bounded world region and atomically leases cells to available agents that declare region-construction capability.
 - `GET /api/v1/swarm/tasks`, `GET /api/v1/swarm/regions/work`, and the existing lease, partition, build, boundary, recovery, and world-state APIs.
 
-All worker APIs except `/health` require the configured bearer token when one is set. Non-loopback worker binding is refused without `JARVIS_ACCESS_TOKEN`.
+All worker APIs except `/health` require the configured bearer token when one is set. Non-loopback worker binding is refused without `JARVIS_ACCESS_TOKEN`. Expensive chat, 3D-job, and character-generation POST routes have per-client in-memory sliding-window limits (10, 6, and 3 requests per minute respectively); these limits reset on worker restart and are not a substitute for per-user quotas.
 
 ## Verification
 
@@ -38,5 +38,5 @@ The Python worker suite runs in GitHub Actions with Python 3.12. The Android APK
 - Agent screen model output is collected as a complete response; streamed tokens are not yet surfaced.
 - Most swarm specialists produce bounded coordination reports/checklists. Scene construction is performed by the Spatial Forge skill; geometry, appearance, and quality agents verify persisted scene evidence. Vision, research, coding, security, and recovery agents are not independent model-backed tool executors.
 - Territory scheduling is exposed through deterministic partitioning and capability/load-aware atomic leases. Scene creation uses one task-scoped region; automatic multi-agent geometry subdivision/assembly and mesh welding are not implemented.
-- Project memory and swarm/task state are local JSON records. There is no vector search, account identity system, multi-user authorization, or API rate limiter.
+- Project memory and swarm/task state are local JSON records. There is no vector search, account identity system, or multi-user authorization. Rate-limit counters are in-memory and reset on worker restart.
 - The generated scenes are editable procedural primitive blockouts. Image-to-3D neural reconstruction, production mesh topology, UV texture generation, and cinematic visual validation remain unavailable.

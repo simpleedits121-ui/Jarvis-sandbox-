@@ -17,6 +17,18 @@ def test_health():
     assert r.status_code == 200
     assert r.json()["ok"] is True
 
+def test_expensive_route_rate_limit_returns_retry_after(monkeypatch):
+    from jarvis_worker import main
+
+    with main._rate_lock:
+        main._rate_events.clear()
+    responses = [client.post("/api/v1/character/generate", json={}) for _ in range(4)]
+    assert all(response.status_code == 422 for response in responses[:3])
+    assert responses[3].status_code == 429
+    assert responses[3].headers["retry-after"].isdigit()
+    with main._rate_lock:
+        main._rate_events.clear()
+
 def test_safe_commands_and_file_lifecycle():
     assert client.post("/api/v1/commands", json={"command": "touch sample.txt"}).status_code == 200
     assert client.post("/api/v1/commands", json={"command": "write sample.txt hello"}).status_code == 200
@@ -340,22 +352,6 @@ def test_region_scheduler_api_returns_deterministic_capability_assignments():
     from jarvis_worker.main import SWARM
     for lease in payload["leases"]:
         SWARM.release_region_lease(lease["agent_id"], lease["region_id"], lease["lease_id"])
-
-def test_region_scheduler_api_returns_deterministic_capability_assignments():
-    task = client.post("/api/v1/swarm/tasks", json={"goal": "Schedule a terrain build"}).json()
-    response = client.post("/api/v1/swarm/regions/schedule", json={
-        "region_id": "terrain-api", "bounds": {"min": [0, 0, 0], "max": [8, 4, 8]},
-        "divisions": [2, 1, 1], "task_id": task["task_id"],
-    })
-    assert response.status_code == 200, response.text
-    payload = response.json()
-    assert payload["acquired"] is True
-    assert payload["region_count"] == 2
-    assert [row["region_id"] for row in payload["assignments"]] == [
-        "terrain-api/0/0/0", "terrain-api/1/0/0"
-    ]
-    assert all(row["agent_id"] == "geometry" for row in payload["assignments"])
-
 
 def test_swarm_agent_memory_is_available_after_run():
     created = client.post("/api/v1/swarm/tasks", json={"goal": "Plan character geometry"})

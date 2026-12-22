@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import hashlib
 import json
 import math
@@ -8,13 +9,14 @@ import os
 import re
 import shutil
 import time
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
 
 import httpx
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 APP_ROOT = Path(os.environ.get("JARVIS_WORKSPACE", Path.home() / "storage" / "downloads" / "JARVIS_WORKSPACE")).resolve()
@@ -44,6 +46,50 @@ LLM_API_KEY = os.environ.get("JARVIS_LLM_API_KEY", "")
 LLM_MODEL = os.environ.get("JARVIS_LLM_MODEL", "")
 
 app = FastAPI(title="JARVIS Sandbox Worker", version="0.4.0")
+RATE_LIMITS = {
+    ("POST", "/api/v1/agent/chat"): (10, 60),
+    ("POST", "/api/v1/3d/jobs"): (6, 60),
+    ("POST", "/api/v1/character/generate"): (3, 60),
+}
+_rate_lock = threading.Lock()
+_rate_events: dict[tuple[str, str, str], deque[float]] = {}
+
+
+@app.middleware("http")
+async def enforce_expensive_route_limits(request, call_next):
+    policy = RATE_LIMITS.get((request.method, request.url.path))
+    if policy is None:
+        return await call_next(request)
+    limit, window_seconds = policy
+    client_id = request.client.host if request.client else "unknown"
+    key = (client_id, request.method, request.url.path)
+    now = time.monotonic()
+    with _rate_lock:
+        events = _rate_events.setdefault(key, deque())
+        while events and now - events[0] >= window_seconds:
+            events.popleft()
+        if len(events) >= limit:
+            retry_after = max(1, int(window_seconds - (now - events[0])))
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Request rate limit reached; retry after the indicated delay."},
+                headers={"Retry-After": str(retry_after)},
+            )
+        events.append(now)
+        if len(_rate_events) > 512:
+            stale_before = now - 600
+            for stale_key in [key for key, rows in _rate_events.items()
+                              if not rows or rows[-1] < stale_before]:
+                _rate_events.pop(stale_key, None)
+            while len(_rate_events) > 512:
+                oldest_key = min(
+                    _rate_events,
+                    key=lambda candidate: _rate_events[candidate][-1]
+                    if _rate_events[candidate] else float("-inf"),
+                )
+                _rate_events.pop(oldest_key, None)
+    return await call_next(request)
+
 agent_tasks: dict[str, dict[str, Any]] = {}
 three_d_jobs: dict[str, dict[str, Any]] = {}
 for saved_job in JOBS.glob("3d-*.json"):
