@@ -9,7 +9,7 @@ os.environ["JARVIS_WORKSPACE"] = tmp
 os.environ["JARVIS_CONFIG_HOME"] = os.path.join(tmp, "private-config")
 os.environ["JARVIS_HOST"] = "127.0.0.1"
 
-from jarvis_worker.main import app
+from jarvis_worker.main import SWARM, app
 client = TestClient(app)
 
 def test_health():
