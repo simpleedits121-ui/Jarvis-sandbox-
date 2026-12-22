@@ -1042,12 +1042,13 @@ def swarm_build_region(req: SwarmRegionBuildRequest,
         if not isinstance(position, list) or len(position) != 3:
             raise HTTPException(400, "Every primitive needs a three-axis position.")
         try:
-            inside = all(float(minimum[i]) <= float(position[i]) <= float(maximum[i])
-                         for i in range(3))
+            if any(isinstance(value, bool) for value in position):
+                raise ValueError
+            coordinates = [float(value) for value in position]
+            if any(not math.isfinite(value) for value in coordinates):
+                raise ValueError
         except (TypeError, ValueError, OverflowError):
-            inside = False
-        if not inside:
-            raise HTTPException(400, "Primitive position must lie inside the leased region.")
+            raise HTTPException(400, "Primitive position must contain finite numeric coordinates.")
         operation = dict(item)
         if operation.get("operation") == "create_terrain_chunk":
             params = operation.get("parameters", {})
@@ -1063,10 +1064,55 @@ def swarm_build_region(req: SwarmRegionBuildRequest,
                 raise HTTPException(400, "Terrain width and depth must be finite positive numbers.")
             # Terrain chunks are centered on their transform position. Validate the
             # complete X/Z footprint, not just the center, before committing a batch.
-            x, z = float(position[0]), float(position[2])
+            x, y, z = coordinates
             if (x - width / 2 < float(minimum[0]) or x + width / 2 > float(maximum[0])
                     or z - depth / 2 < float(minimum[2]) or z + depth / 2 > float(maximum[2])):
                 raise HTTPException(400, "Terrain chunk footprint must fit inside the leased region.")
+            amplitude = params.get("amplitude", 2.0)
+            try:
+                amplitude = float(amplitude)
+            except (TypeError, ValueError, OverflowError):
+                raise HTTPException(400, "Terrain amplitude must be finite and non-negative.")
+            if (not math.isfinite(amplitude) or amplitude < 0 or amplitude > 10000
+                    or y - amplitude < float(minimum[1]) or y + amplitude > float(maximum[1])):
+                raise HTTPException(400, "Terrain height range must fit inside the leased region.")
+        else:
+            params = operation.get("parameters", {})
+            if not isinstance(params, dict):
+                raise HTTPException(400, "Primitive parameters must be an object.")
+            primitive_type = operation.get("type", "")
+            scale_value = params.get("radius", [1, 1, 1]) if primitive_type == "sphere" else params.get("size", [1, 1, 1])
+            rotation = transform.get("rotation", [0, 0, 0])
+            if not isinstance(scale_value, (list, tuple)) or len(scale_value) != 3:
+                raise HTTPException(400, "Primitive size must contain three finite values.")
+            if not isinstance(rotation, (list, tuple)) or len(rotation) != 3:
+                raise HTTPException(400, "Primitive rotation must contain three finite values.")
+            try:
+                if any(isinstance(value, bool) for value in (*scale_value, *rotation)):
+                    raise ValueError
+                scale = [max(0.001, min(100.0, abs(float(value)))) for value in scale_value]
+                angles = [math.radians(max(-360000.0, min(360000.0, float(value)))) for value in rotation]
+                if any(not math.isfinite(float(value)) for value in (*scale_value, *rotation)):
+                    raise ValueError
+            except (TypeError, ValueError, OverflowError):
+                raise HTTPException(400, "Primitive size and rotation must contain finite numeric values.")
+            cx, cy, cz = (math.cos(value / 2) for value in angles)
+            sx, sy, sz = (math.sin(value / 2) for value in angles)
+            qx = sx * cy * cz - cx * sy * sz
+            qy = cx * sy * cz + sx * cy * sz
+            qz = cx * cy * sz - sx * sy * cz
+            qw = cx * cy * cz + sx * sy * sz
+            matrix = (
+                (1 - 2 * (qy*qy + qz*qz), 2 * (qx*qy - qz*qw), 2 * (qx*qz + qy*qw)),
+                (2 * (qx*qy + qz*qw), 1 - 2 * (qx*qx + qz*qz), 2 * (qy*qz - qx*qw)),
+                (2 * (qx*qz - qy*qw), 2 * (qy*qz + qx*qw), 1 - 2 * (qx*qx + qy*qy)),
+            )
+            extents = [sum(abs(matrix[axis][index]) * scale[index] for index in range(3))
+                       for axis in range(3)]
+            if any(coordinates[axis] - extents[axis] < float(minimum[axis])
+                   or coordinates[axis] + extents[axis] > float(maximum[axis])
+                   for axis in range(3)):
+                raise HTTPException(400, "Primitive geometry must fit inside the leased region.")
         operation["region"] = req.region_id
         operation["worker"] = req.agent_id
         prepared.append(operation)

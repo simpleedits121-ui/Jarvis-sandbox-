@@ -1928,7 +1928,7 @@ def test_swarm_region_build_generates_exportable_terrain_chunk():
             "operation": "create_terrain_chunk", "name": "HillChunk",
             "parameters": {"width": 32, "depth": 32, "resolution": 24,
                            "amplitude": 4, "seed": 42},
-            "transform": {"position": [2300050, 0, 50]}
+            "transform": {"position": [2300050, 50, 50]}
         }]
     })
     assert built.status_code == 200
@@ -1969,6 +1969,46 @@ def test_swarm_region_build_rejects_terrain_chunk_spilling_out_of_lease_without_
     assert "footprint" in response.json()["detail"]
     after = len(client.get("/api/v1/spatial/scene").json()["scene"]["objects"])
     assert after == before
+
+
+def test_swarm_region_build_checks_rotated_primitive_extent_before_commit():
+    lease = client.post("/api/v1/swarm/regions", json={
+        "agent_id": "geometry", "region_id": "primitive-extent",
+        "bounds": {"min": [2600000, 0, 0], "max": [2600010, 10, 10]},
+        "ttl_seconds": 60
+    }).json()["lease"]
+    before = len(client.get("/api/v1/spatial/scene").json()["scene"]["objects"])
+    response = client.post("/api/v1/swarm/regions/build", json={
+        "agent_id": "geometry", "region_id": "primitive-extent",
+        "lease_id": lease["lease_id"], "operations": [{
+            "operation": "create_primitive", "type": "cube",
+            "parameters": {"size": [1, 1, 1]},
+            "transform": {"position": [2600001.2, 5, 5], "rotation": [0, 0, 45]}
+        }]
+    })
+    assert response.status_code == 400
+    assert "geometry must fit" in response.json()["detail"]
+    assert len(client.get("/api/v1/spatial/scene").json()["scene"]["objects"]) == before
+
+
+def test_swarm_region_build_checks_terrain_height_range():
+    lease = client.post("/api/v1/swarm/regions", json={
+        "agent_id": "geometry", "region_id": "terrain-height",
+        "bounds": {"min": [2700000, 0, 0], "max": [2700100, 10, 100]},
+        "ttl_seconds": 60
+    }).json()["lease"]
+    before = len(client.get("/api/v1/spatial/scene").json()["scene"]["objects"])
+    response = client.post("/api/v1/swarm/regions/build", json={
+        "agent_id": "geometry", "region_id": "terrain-height",
+        "lease_id": lease["lease_id"], "operations": [{
+            "operation": "create_terrain_chunk",
+            "parameters": {"width": 10, "depth": 10, "amplitude": 3},
+            "transform": {"position": [2700050, 1, 50]}
+        }]
+    })
+    assert response.status_code == 400
+    assert "height range" in response.json()["detail"]
+    assert len(client.get("/api/v1/spatial/scene").json()["scene"]["objects"]) == before
 
 
 def test_swarm_region_build_rejects_invalid_terrain_dimensions():
