@@ -221,6 +221,9 @@ fun TouchSpatialWorkspace(
                 val maxHeightDp = maxHeight
                 orderedPanels.forEach { panel ->
                     key(panel.id) {
+                    val relativeYaw = (((panel.x - cameraYaw + 540f) % 360f) - 180f)
+                    val relativePitch = panel.y - cameraPitch
+                    val visibleInView = kotlin.math.abs(relativeYaw) < 58f && kotlin.math.abs(relativePitch) < 42f
                     if (!panel.minimized && visibleInView) {
                         // Size windows from the actual viewport. Fixed minimums caused
                         // overflow on narrow phones and short landscape workspaces.
@@ -238,9 +241,6 @@ fun TouchSpatialWorkspace(
                         val minPanelY = scaleOverflowY.value
                         val maxPanelX = (maxWidthDp - width - scaleOverflowX).coerceAtLeast(0.dp).value
                         val maxPanelY = (maxHeightDp - panelHeight - scaleOverflowY).coerceAtLeast(0.dp).value
-                        val relativeYaw = (((panel.x - cameraYaw + 540f) % 360f) - 180f)
-                        val relativePitch = panel.y - cameraPitch
-                        val visibleInView = kotlin.math.abs(relativeYaw) < 58f && kotlin.math.abs(relativePitch) < 42f
                         val focal = maxWidthDp.value * 0.42f
                         val projectedCenterX = maxWidthDp.value / 2f + kotlin.math.tan(Math.toRadians(relativeYaw.toDouble())).toFloat() * focal
                         val projectedCenterY = maxHeightDp.value / 2f - kotlin.math.tan(Math.toRadians(relativePitch.toDouble())).toFloat() * focal
