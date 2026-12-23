@@ -92,8 +92,8 @@ private val floatingPanelsSaver = androidx.compose.runtime.saveable.Saver<List<F
                         title = item.optString("title").take(100),
                         subtitle = item.optString("subtitle").take(160),
                         kind = kind,
-                        x = x.coerceIn(0f, 2000f),
-                        y = y.coerceIn(0f, 2000f),
+                        x = x.coerceIn(-180f, 180f),
+                        y = y.coerceIn(-65f, 65f),
                         scale = scale.coerceIn(0.82f, 1.18f),
                         rotation = rotation.coerceIn(-18f, 18f),
                         minimized = item.optBoolean("minimized"),
@@ -196,8 +196,14 @@ fun TouchSpatialWorkspace(
                     Text("360° VIDEO", color = SpatialAccent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 }
                 IconButton(onClick = {
-                    panels = panels.mapIndexed { index, panel ->
-                        panel.copy(scale = 1f, rotation = 0f, minimized = false)
+                    panels = panels.map { panel ->
+                        panel.copy(
+                            x = (((panel.id - 1) * 55f + 12f + 180f) % 360f) - 180f,
+                            y = (((panel.id - 1) % 3) - 1) * 12f,
+                            scale = 1f,
+                            rotation = 0f,
+                            minimized = false
+                        )
                     }
                     focused = panels.lastOrNull()?.id ?: -1
                 }) { Icon(Icons.Default.RestartAlt, "Reset layout", tint = SpatialAccent) }
