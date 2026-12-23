@@ -130,6 +130,8 @@ fun TouchSpatialWorkspace(
     val moduleStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val density = LocalDensity.current
     var panoramaUriText by rememberSaveable { mutableStateOf<String?>(null) }
+    var cameraYaw by remember { mutableFloatStateOf(0f) }
+    var cameraPitch by remember { mutableFloatStateOf(0f) }
     val panoramaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         panoramaUriText = uri?.toString()
     }
