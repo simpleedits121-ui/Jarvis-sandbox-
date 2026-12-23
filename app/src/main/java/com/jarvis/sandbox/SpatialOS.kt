@@ -125,8 +125,6 @@ fun TouchSpatialWorkspace(
         mutableStateOf(emptyList<FloatingPanel>())
     }
     var windowNotice by remember { mutableStateOf("") }
-    var cameraYaw by rememberSaveable { mutableFloatStateOf(0f) }
-    var cameraPitch by rememberSaveable { mutableFloatStateOf(0f) }
     val moduleStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val density = LocalDensity.current
     var panoramaUriText by rememberSaveable { mutableStateOf<String?>(null) }
@@ -179,9 +177,9 @@ fun TouchSpatialWorkspace(
         Modifier.fillMaxSize()
             .background(SpatialBg)
     ) {
-        Spatial360Video(uri = panoramaUriText?.let(Uri::parse), modifier = Modifier.fillMaxSize(), onLookDelta = { dx, dy ->
-            cameraYaw = ((cameraYaw - dx * 0.16f + 540f) % 360f) - 180f
-            cameraPitch = (cameraPitch + dy * 0.12f).coerceIn(-75f, 75f)
+        Spatial360Video(uri = panoramaUriText?.let(Uri::parse), modifier = Modifier.fillMaxSize(), onCameraRotation = { yaw, pitch ->
+            cameraYaw = yaw
+            cameraPitch = pitch.coerceIn(-75f, 75f)
         })
 
         Column(Modifier.fillMaxSize()) {
