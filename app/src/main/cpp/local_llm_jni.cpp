@@ -41,7 +41,7 @@ Java_com_jarvis_sandbox_LocalLlmNative_nativeGenerate(JNIEnv * env, jobject, jst
     llama_context * ctx = llama_init_from_model(g_model, cp);
     if (!ctx) return env->NewStringUTF("Could not allocate inference context. Reduce context size or use a smaller model.");
     std::string formatted;
-    const char * tmpl = llama_model_chat_template(g_model, nullptr);
+    const char * tmpl = llama_model_chat_template(g_model);
     if (tmpl) {
         llama_chat_message message = {"user", userText.c_str()};
         int needed = llama_chat_apply_template(tmpl, &message, 1, true, nullptr, 0);
@@ -52,7 +52,7 @@ Java_com_jarvis_sandbox_LocalLlmNative_nativeGenerate(JNIEnv * env, jobject, jst
         }
     }
     if (formatted.empty()) formatted = "User: " + userText + "\nAssistant:";
-    int tokenCount = -llama_tokenize(g_model, formatted.c_str(), static_cast<int32_t>(formatted.size()), nullptr, 0, true, true);
+    int tokenCount = -llama_tokenize(llama_model_get_vocab(g_model), formatted.c_str(), static_cast<int32_t>(formatted.size()), nullptr, 0, true, true);
     if (tokenCount <= 0 || tokenCount > static_cast<int>(cp.n_ctx) - 8) {
         llama_free(ctx);
         return env->NewStringUTF("Prompt is too long for the selected context.");
