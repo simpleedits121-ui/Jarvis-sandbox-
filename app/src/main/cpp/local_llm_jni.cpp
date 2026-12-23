@@ -58,7 +58,7 @@ Java_com_jarvis_sandbox_LocalLlmNative_nativeGenerate(JNIEnv * env, jobject, jst
         return env->NewStringUTF("Prompt is too long for the selected context.");
     }
     std::vector<llama_token> tokens(static_cast<size_t>(tokenCount));
-    tokenCount = llama_tokenize(g_model, formatted.c_str(), static_cast<int32_t>(formatted.size()), tokens.data(), static_cast<int32_t>(tokens.size()), true, true);
+    tokenCount = llama_tokenize(llama_model_get_vocab(g_model), formatted.c_str(), static_cast<int32_t>(formatted.size()), tokens.data(), static_cast<int32_t>(tokens.size()), true, true);
     if (tokenCount < 0) { llama_free(ctx); return env->NewStringUTF("Prompt tokenization failed."); }
     tokens.resize(static_cast<size_t>(tokenCount));
     llama_batch batch = llama_batch_get_one(tokens.data(), static_cast<int32_t>(tokens.size()));
