@@ -62,6 +62,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+    implementation("androidx.media3:media3-exoplayer:1.7.1")
     implementation("io.github.sceneview:arsceneview:4.18.0")
     implementation("com.google.mediapipe:tasks-vision:0.10.21")
     debugImplementation("androidx.compose.ui:ui-tooling")
