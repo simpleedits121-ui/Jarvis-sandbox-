@@ -241,7 +241,7 @@ fun SandboxApp(workspace: File) {
                         }
                     })
                     "Agent" -> AgentScreen(workerUrl = workerUrl, workerToken = workerToken)
-                    "Local AI" -> LocalLlmScreen(workspace)
+                    "Local AI" -> BoxCompanionScreen()
                     "Swarm" -> SwarmDashboard(workerUrl = workerUrl, workerToken = workerToken)
                     "Spatial" -> SpatialForgeScreen(workerUrl = workerUrl, workerToken = workerToken, onExportGlb = { callback -> downloadSpatialGlb(workerUrl, workerToken, workspace, callback) })
                     "Spatial OS" -> SpatialOSScreen(
@@ -252,7 +252,7 @@ fun SandboxApp(workspace: File) {
                             when (module) {
                                 "Apps" -> InstalledAppsScreen()
                                 "Agent" -> AgentScreen(workerUrl = workerUrl, workerToken = workerToken)
-                                "Local AI" -> LocalLlmScreen(workspace)
+                                "Local AI" -> BoxCompanionScreen()
                                 "Swarm" -> SwarmDashboard(workerUrl = workerUrl, workerToken = workerToken)
                                 "Spatial Forge" -> SpatialForgeScreen(workerUrl = workerUrl, workerToken = workerToken, onExportGlb = { callback -> downloadSpatialGlb(workerUrl, workerToken, workspace, callback) })
                                 "Files" -> FilesScreen(workspace, refresh,
