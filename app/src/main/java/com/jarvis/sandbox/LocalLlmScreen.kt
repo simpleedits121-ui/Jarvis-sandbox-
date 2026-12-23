@@ -50,7 +50,7 @@ fun LocalLlmScreen(workspace: File) {
             scope.launch {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
-                        val displayName = queryName(context.contentResolver, uri) ?: "model.gguf"
+                        val displayName = localModelDisplayName(context.contentResolver, uri) ?: "model.gguf"
                         require(displayName.endsWith(".gguf", ignoreCase = true)) { "Choose a .gguf model file." }
                         val safeName = displayName.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[^A-Za-z0-9._-]"), "_")
                         val destination = File(modelDir, safeName).canonicalFile
@@ -109,6 +109,10 @@ fun LocalLlmScreen(workspace: File) {
             busy = false
         }
     }
+    DisposableEffect(loaded) {
+        onDispose { if (loaded) runCatching { LocalLlmNative.nativeUnload() } }
+    }
+
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Memory, tint = Color(0xFF55D6FF), contentDescription = null)
@@ -168,4 +172,12 @@ fun LocalLlmScreen(workspace: File) {
         }
         Text("CPU-only baseline in this build. Performance depends on model size, quantization, RAM and thermal limits. GPU acceleration is not enabled yet.", color = Color(0xFF91A4BC), fontSize = 10.sp)
     }
+}
+
+
+private fun localModelDisplayName(resolver: android.content.ContentResolver, uri: Uri): String? {
+    resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) return cursor.getString(0)
+    }
+    return null
 }
