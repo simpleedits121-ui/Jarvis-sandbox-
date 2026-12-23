@@ -415,7 +415,7 @@ fun HomeScreen(workspace: File, refresh: Int, onNavigate: (String) -> Unit) {
                     onClick = { onNavigate("Spatial OS") },
                     modifier = Modifier.fillMaxWidth().height(265.dp),
                     shape = RoundedCornerShape(28.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF101B2A))
+                    colors = CardDefaults.cardColors(containerColor = Color(0xB8101B2A))
                 ) {
                     Box(Modifier.fillMaxSize().background(
                         androidx.compose.ui.graphics.Brush.linearGradient(
@@ -481,7 +481,7 @@ fun HomeScreen(workspace: File, refresh: Int, onNavigate: (String) -> Unit) {
                             onClick = { onNavigate(name) },
                             modifier = Modifier.width(158.dp).height(178.dp),
                             shape = RoundedCornerShape(23.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF121B29))
+                            colors = CardDefaults.cardColors(containerColor = Color(0xB8121B29))
                         ) {
                             Box(Modifier.fillMaxSize()) {
                                 Box(Modifier.align(Alignment.TopEnd).offset(x = 26.dp, y = (-25).dp).size(110.dp)
@@ -507,7 +507,7 @@ fun HomeScreen(workspace: File, refresh: Int, onNavigate: (String) -> Unit) {
             }
         }
         item {
-            Surface(shape = RoundedCornerShape(20.dp), color = Color(0xFF101923)) {
+            Surface(shape = RoundedCornerShape(20.dp), color = Color(0xB8101923)) {
                 Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Shield, null, tint = Color(0xFF8EDBB5), modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(12.dp))
@@ -523,7 +523,7 @@ fun HomeScreen(workspace: File, refresh: Int, onNavigate: (String) -> Unit) {
 
 @Composable
 private fun WorkspaceMetric(title: String, value: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier = Modifier) {
-    Surface(modifier = modifier, shape = RoundedCornerShape(16.dp), color = Color(0xFF111C2A)) {
+    Surface(modifier = modifier, shape = RoundedCornerShape(16.dp), color = Color(0xB8111C2A)) {
         Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Icon(icon, null, tint = Accent, modifier = Modifier.size(16.dp))
             Text(value, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
@@ -621,7 +621,7 @@ fun TerminalScreen(command: String, onCommand: (String) -> Unit, output: String,
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Workspace terminal", fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Text("Restricted command interpreter • no arbitrary shell execution", color = Muted, fontSize = 12.sp)
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF05080D)), modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xC005080D)), modifier = Modifier.weight(1f).fillMaxWidth()) {
             Text(output, Modifier.padding(14.dp), color = Color(0xFFB7F6D2), fontFamily = FontFamily.Monospace, fontSize = 12.sp)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
