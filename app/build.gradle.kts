@@ -7,13 +7,18 @@ plugins {
 android {
     namespace = "com.jarvis.sandbox"
     compileSdk = 36
+    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "com.jarvis.sandbox"
         minSdk = 26
         targetSdk = 35
         versionCode = 7
-        versionName = "0.6.2"
+        versionName = "0.6.3"
+        ndk { abiFilters += listOf("arm64-v8a") }
+        externalNativeBuild {
+            cmake { cppFlags += listOf("-O3", "-std=c++17") }
+        }
     }
 
     // A new install ID avoids colliding with earlier spatial preview APKs
@@ -37,6 +42,10 @@ android {
                 signingConfig = signingConfigs.getByName("spatialDebug")
             }
         }
+    }
+
+    externalNativeBuild {
+        cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" }
     }
 
     compileOptions {
