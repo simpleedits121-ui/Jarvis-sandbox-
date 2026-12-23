@@ -6,6 +6,8 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -36,7 +38,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 
 private val SpatialBg = Color(0xFF080A0F)
-private val SpatialPanel = Color(0xE61B2029)
+private val SpatialPanel = Color(0xB81B2029)
 private val SpatialAccent = Color(0xFF9ADCF0)
 private val SpatialMuted = Color(0xFFAEB6C2)
 
@@ -50,7 +52,9 @@ private data class FloatingPanel(
     val scale: Float = 1f,
     val rotation: Float = 0f,
     val minimized: Boolean = false,
-    val moduleName: String? = null
+    val moduleName: String? = null,
+    val returnX: Float? = null,
+    val returnY: Float? = null
 )
 
 private val floatingPanelsSaver = androidx.compose.runtime.saveable.Saver<List<FloatingPanel>, String>(
@@ -67,7 +71,9 @@ private val floatingPanelsSaver = androidx.compose.runtime.saveable.Saver<List<F
                     .put("scale", panel.scale.toDouble())
                     .put("rotation", panel.rotation.toDouble())
                     .put("minimized", panel.minimized)
-                    .put("moduleName", panel.moduleName ?: ""))
+                    .put("moduleName", panel.moduleName ?: "")
+                    .put("returnX", panel.returnX?.toDouble() ?: JSONObject.NULL)
+                    .put("returnY", panel.returnY?.toDouble() ?: JSONObject.NULL))
             }
         }.toString()
     },
@@ -97,7 +103,9 @@ private val floatingPanelsSaver = androidx.compose.runtime.saveable.Saver<List<F
                         scale = scale.coerceIn(0.82f, 1.18f),
                         rotation = rotation.coerceIn(-18f, 18f),
                         minimized = item.optBoolean("minimized"),
-                        moduleName = item.optString("moduleName").take(120).takeIf { it.isNotBlank() }
+                        moduleName = item.optString("moduleName").take(120).takeIf { it.isNotBlank() },
+                        returnX = if (item.isNull("returnX")) null else item.optDouble("returnX").toFloat().takeIf { it.isFinite() },
+                        returnY = if (item.isNull("returnY")) null else item.optDouble("returnY").toFloat().takeIf { it.isFinite() }
                     ))
                 }
             }
@@ -378,6 +386,55 @@ fun TouchSpatialWorkspace(
                             }
                         }
                     }
+                    }
+                }
+            }
+        }
+
+        // Off-screen windows remain discoverable. Selecting an edge chip temporarily
+        // brings a window into the current view while preserving its previous world anchor.
+        val offscreenPanels = panels.filter { panel ->
+            if (panel.minimized) false else {
+                val yaw = (((panel.x - cameraYaw + 540f) % 360f) - 180f)
+                val pitch = panel.y - cameraPitch
+                kotlin.math.abs(yaw) >= 58f || kotlin.math.abs(pitch) >= 42f
+            }
+        }
+        if (!wallpaperMode && offscreenPanels.isNotEmpty()) {
+            Row(
+                Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = if (minimizedPanels.isNotEmpty()) 58.dp else 44.dp)
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.Center
+            ) {
+                offscreenPanels.forEach { panel ->
+                    val yaw = (((panel.x - cameraYaw + 540f) % 360f) - 180f)
+                    val direction = when {
+                        kotlin.math.abs(yaw) >= 58f -> if (yaw < 0f) "←" else "→"
+                        panel.y < cameraPitch -> "↑"
+                        else -> "↓"
+                    }
+                    Surface(
+                        color = Color(0xC91A2B3D),
+                        shape = RoundedCornerShape(18.dp),
+                        border = androidx.compose.foundation.BorderStroke(0.8.dp, SpatialAccent.copy(alpha = 0.55f))
+                    ) {
+                        TextButton(onClick = {
+                            updatePanel(panel.id) {
+                                it.copy(
+                                    returnX = it.returnX ?: it.x,
+                                    returnY = it.returnY ?: it.y,
+                                    x = cameraYaw.coerceIn(-180f, 180f),
+                                    y = cameraPitch.coerceIn(-65f, 65f)
+                                )
+                            }
+                            focused = panel.id
+                            windowNotice = panel.title + " brought into view. Use RETURN to restore its previous position."
+                        }) {
+                            Text(direction + "  " + panel.title, color = Color.White, fontSize = 10.sp, maxLines = 1)
+                        }
                     }
                 }
             }
