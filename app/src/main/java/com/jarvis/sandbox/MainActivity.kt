@@ -157,6 +157,7 @@ fun SandboxApp(workspace: File) {
                                         "Home" -> "YOUR CREATIVE UNIVERSE"
                                         "Files" -> "PRIVATE LIBRARY"
                                         "Agent" -> "AI WORKSPACE"
+                                        "Local AI" -> "OFFLINE MODEL RUNTIME"
                                         "Swarm" -> "MULTI-AGENT STUDIO"
                                         "3D Lab" -> "3D CREATION"
                                         "Terminal" -> "DEVELOPER CONSOLE"
@@ -188,7 +189,7 @@ fun SandboxApp(workspace: File) {
                         tonalElevation = 0.dp,
                         windowInsets = NavigationBarDefaults.windowInsets
                     ) {
-                        listOf("Home", "Files", "Agent", "Swarm", "Spatial OS").forEach { item ->
+                        listOf("Home", "Files", "Agent", "Local AI", "Swarm", "Spatial OS").forEach { item ->
                             NavigationBarItem(
                                 selected = page == item || (item == "Spatial OS" && page == "Spatial"),
                                 onClick = { page = item },
@@ -197,6 +198,7 @@ fun SandboxApp(workspace: File) {
                                         "Home" -> Icons.Default.Home
                                         "Files" -> Icons.Default.Folder
                                         "Agent" -> Icons.Default.AutoAwesome
+                                        "Local AI" -> Icons.Default.Memory
                                         "Swarm" -> Icons.Default.Hub
                                         else -> Icons.Default.ViewInAr
                                     }, contentDescription = item, modifier = Modifier.size(21.dp))
@@ -239,6 +241,7 @@ fun SandboxApp(workspace: File) {
                         }
                     })
                     "Agent" -> AgentScreen(workerUrl = workerUrl, workerToken = workerToken)
+                    "Local AI" -> LocalLlmScreen(workspace)
                     "Swarm" -> SwarmDashboard(workerUrl = workerUrl, workerToken = workerToken)
                     "Spatial" -> SpatialForgeScreen(workerUrl = workerUrl, workerToken = workerToken, onExportGlb = { callback -> downloadSpatialGlb(workerUrl, workerToken, workspace, callback) })
                     "Spatial OS" -> SpatialOSScreen(
@@ -249,6 +252,7 @@ fun SandboxApp(workspace: File) {
                             when (module) {
                                 "Apps" -> InstalledAppsScreen()
                                 "Agent" -> AgentScreen(workerUrl = workerUrl, workerToken = workerToken)
+                                "Local AI" -> LocalLlmScreen(workspace)
                                 "Swarm" -> SwarmDashboard(workerUrl = workerUrl, workerToken = workerToken)
                                 "Spatial Forge" -> SpatialForgeScreen(workerUrl = workerUrl, workerToken = workerToken, onExportGlb = { callback -> downloadSpatialGlb(workerUrl, workerToken, workspace, callback) })
                                 "Files" -> FilesScreen(workspace, refresh,
