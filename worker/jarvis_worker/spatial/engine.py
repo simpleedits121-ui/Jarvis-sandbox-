@@ -1,5 +1,5 @@
 from __future__ import annotations
-import json, math, time, uuid
+import json, math, threading, time, uuid
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +12,7 @@ class SpatialEngine:
         self.root.mkdir(parents=True,exist_ok=True)
         self.scene_path=self.root/"scene.json"
         self.log_path=self.root/"construction.json"
+        self._lock=threading.RLock()
         self.scene=self._load(self.scene_path, {"scene_id":"main","objects":[],"version":1})
         self.log=self._load(self.log_path, {"events":[]})
     def _load(self,p,default):
@@ -20,16 +21,33 @@ class SpatialEngine:
             return v if isinstance(v,dict) else default
         except (OSError,ValueError): return default
     def _save(self):
-        for p,v in ((self.scene_path,self.scene),(self.log_path,self.log)):
-            tmp=p.with_suffix(".tmp"); tmp.write_text(json.dumps(v,indent=2)); tmp.replace(p)
+        with self._lock:
+            for p,v in ((self.scene_path,self.scene),(self.log_path,self.log)):
+                tmp=p.with_suffix(".tmp"); tmp.write_text(json.dumps(v,indent=2)); tmp.replace(p)
     def snapshot(self):
-        return {"scene":self.scene,"recent_events":self.log["events"][-80:],
-                "engine":"local_spatial_v1","neural_inference":False}
+        with self._lock:
+            return {"scene":json.loads(json.dumps(self.scene)),"recent_events":list(self.log["events"][-80:]),
+                    "engine":"local_spatial_v1","neural_inference":False}
+    def export_obj_text(self) -> str:
+        with self._lock:
+            lines=["# JARVIS Spatial Forge editable primitive blockout"]
+            for obj in self.scene["objects"]:
+                x,y,z=obj["transform"].get("position",[0,0,0]); sx,sy,sz=obj["scale"]
+                base=len([line for line in lines if line.startswith("v ")])
+                verts=[(-1,-1,-1),(1,-1,-1),(1,1,-1),(-1,1,-1),(-1,-1,1),(1,-1,1),(1,1,1),(-1,1,1)]
+                lines.append("o "+"".join(c if (c.isalnum() or c in "_-") else "_" for c in obj["name"]))
+                for a,b,c in verts: lines.append(f"v {x+a*sx/2:.6f} {y+b*sy/2:.6f} {z+c*sz/2:.6f}")
+                for face in ((1,2,3,4),(5,8,7,6),(1,5,6,2),(2,6,7,3),(3,7,8,4),(5,1,4,8)):
+                    lines.append("f "+" ".join(str(base+n) for n in face))
+            return "\n".join(lines)+"\n"
     def _event(self,worker,action,detail,obj=None):
         self.log["events"].append({"id":str(uuid.uuid4()),"time":time.time(),"worker":worker,
             "action":action,"detail":detail,"object_id":obj,"state":"completed"})
         self.log["events"]=self.log["events"][-500:]
     def operation(self,op:dict[str,Any]):
+        with self._lock:
+            return self._operation(op)
+    def _operation(self,op:dict[str,Any]):
         kind=op.get("operation")
         if kind=="create_primitive":
             typ=op.get("type","")
@@ -65,6 +83,9 @@ class SpatialEngine:
         raise ValueError("Unknown operation")
     def build_demo(self,goal:str):
         """Build a visible, editable blockout using human-like staged workers."""
+        with self._lock:
+            return self._build_demo_locked(goal)
+    def _build_demo_locked(self,goal:str):
         stages=[
           ("surveyor","Mapped reference proportions and reserved construction regions."),
           ("structural_builder","Placed torso, head, pelvis and limb foundation components."),

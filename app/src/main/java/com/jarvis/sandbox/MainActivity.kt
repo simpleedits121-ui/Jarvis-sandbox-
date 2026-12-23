@@ -50,6 +50,10 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun SandboxApp(workspace: File) {
     val context = LocalContext.current
+    val modelsDir = remember { File(context.filesDir, "models") }
+    val localManager = remember(modelsDir.absolutePath) { LocalModelManager(modelsDir) }
+    val localEngine = remember(localManager) { LocalInferenceEngine(localManager) }
+    val localChat = remember { mutableStateListOf<ChatMessage>() }
     var page by remember { mutableStateOf("Home") }
     var refresh by remember { mutableIntStateOf(0) }
     var selectedFile by remember { mutableStateOf<File?>(null) }
@@ -106,7 +110,7 @@ fun SandboxApp(workspace: File) {
                     title = {
                         Column {
                             Text("JARVIS SANDBOX", fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
-                            Text("LOCAL WORKSPACE  •  SWARM v0.4", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+                            Text("LOCAL WORKSPACE  •  SWARM v0.5  •  LOCAL GGUF", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Bg),
@@ -115,7 +119,7 @@ fun SandboxApp(workspace: File) {
             },
             bottomBar = {
                 NavigationBar(containerColor = Panel) {
-                    listOf("Home", "Files", "Terminal", "Agent", "Swarm", "Spatial", "Bridge", "3D Lab").forEach { item ->
+                    listOf("Home", "Files", "Terminal", "Agent", "Local AI", "Swarm", "Spatial", "Bridge", "3D Lab").forEach { item ->
                         NavigationBarItem(
                             selected = page == item,
                             onClick = { page = item },
@@ -125,13 +129,14 @@ fun SandboxApp(workspace: File) {
                                     "Files" -> Icons.Default.Folder
                                     "Terminal" -> Icons.Default.Terminal
                                     "Agent" -> Icons.Default.Psychology
+                                    "Local AI" -> Icons.Default.Memory
                                     "Bridge" -> Icons.Default.ViewInAr
                                     "Swarm" -> Icons.Default.Groups
                                     "Spatial" -> Icons.Default.ViewInAr
                                     else -> Icons.Default.Polymer
                                 }, contentDescription = item)
                             },
-                            label = { Text(item) },
+                            label = { Text(if (item == "Local AI") "AI" else item, fontSize = 10.sp) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = Accent, selectedTextColor = Accent,
                                 indicatorColor = Color(0xFF20364B), unselectedTextColor = Muted
@@ -158,6 +163,7 @@ fun SandboxApp(workspace: File) {
                         refresh++
                     })
                     "Agent" -> AgentScreen(workerUrl = workerUrl, workerToken = workerToken)
+                    "Local AI" -> LocalAiScreen(manager = localManager, engine = localEngine, chat = localChat)
                     "Swarm" -> SwarmDashboard(workerUrl = workerUrl, workerToken = workerToken)
                     "Spatial" -> SpatialForgeScreen(workerUrl = workerUrl, workerToken = workerToken)
                     "Bridge" -> BridgeScreen(onImport = { importLauncher.launch(arrayOf("*/*")) })
@@ -234,6 +240,7 @@ fun HomeScreen(workspace: File, onNavigate: (String) -> Unit) {
             Triple("Files", "Manage project files in the private workspace", Icons.Default.Folder),
             Triple("Terminal", "Run safe built-in workspace commands", Icons.Default.Terminal),
             Triple("Agent", "Direct the local JARVIS worker swarm", Icons.Default.Psychology),
+            Triple("Local AI", "Import private GGUF models and run on-device inference", Icons.Default.Memory),
             Triple("Bridge", "Import Blender models and exchange project assets", Icons.Default.ViewInAr)
         ).forEach { (name, desc, icon) ->
             Card(colors = CardDefaults.cardColors(containerColor = Panel), modifier = Modifier.fillMaxWidth().clickable { onNavigate(name) }) {

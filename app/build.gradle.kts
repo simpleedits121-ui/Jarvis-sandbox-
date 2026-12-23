@@ -29,6 +29,19 @@ android {
     buildFeatures {
         compose = true
     }
+
+    defaultConfig {
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Extract packaged native libraries so libjarvis_jni.so can resolve libc++_shared.so.
+            useLegacyPackaging = true
+        }
+    }
 }
 
 dependencies {
@@ -40,5 +53,6 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     debugImplementation("androidx.compose.ui:ui-tooling")
+    testImplementation("junit:junit:4.13.2")
 }
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -274,7 +275,7 @@ def deterministic_fallback(root: Path, message: str) -> dict[str, Any]:
             "worker_trace": ["Local model: unavailable or not configured", "Remote model: unavailable or not configured", "Safe deterministic workers: ready"]}
 
 
-async def handle_chat(root: Path, request: AgentChatRequest) -> dict[str, Any]:
+async def handle_chat(root: Path, request: AgentChatRequest, inference: Any = None) -> dict[str, Any]:
     config = load_config(root)
     messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
     for item in request.history[-16:]:
@@ -284,13 +285,45 @@ async def handle_chat(root: Path, request: AgentChatRequest) -> dict[str, Any]:
             messages.append({"role": role, "content": content[:4000]})
     messages.append({"role": "user", "content": request.message})
 
+    errors: list[str] = []
+    # 1) Local GGUF model through the worker's llama.cpp engine (when loaded).
+    if inference is not None:
+        try:
+            if inference.is_available():
+                generated = await asyncio.to_thread(
+                    inference.generate, messages=messages, max_tokens=400, temperature=0.2,
+                    top_p=0.9, seed=None, timeout_seconds=120,
+                )
+                plan = parse_plan(str(generated.get("text") or ""))
+                results = []
+                traces = ["Director model: local_gguf (llama.cpp)"]
+                for action in plan.get("actions", [])[:5] if isinstance(plan.get("actions", []), list) else []:
+                    if not isinstance(action, dict):
+                        continue
+                    tool = str(action.get("tool", ""))
+                    args = action.get("arguments") if isinstance(action.get("arguments"), dict) else {}
+                    result = execute_tool(root, tool, args)
+                    results.append(result)
+                    if result.get("pending_approval"):
+                        traces.append(f"Approval Worker: waiting for approval for {tool}")
+                    else:
+                        traces.append(f"{tool}: completed" if result.get("ok") else f"{tool}: failed")
+                return {
+                    "reply": str(plan.get("reply") or "Task processed."), "provider": "local_gguf",
+                    "actions": results, "worker_trace": traces, "fallback_errors": errors,
+                    "inference": {"model_id": generated.get("model_id"),
+                                  "generated_tokens": generated.get("generated_tokens"),
+                                  "tokens_per_second": generated.get("tokens_per_second")},
+                }
+        except Exception as exc:
+            errors.append(f"local_gguf: {type(exc).__name__}: {str(exc)[:300]}")
+
     providers = []
     if config["local_base_url"] and config["local_model"]:
         providers.append(("local", config["local_base_url"], config["local_model"], ""))
     # JARVIS Sandbox is configured for local-only operation. Remote settings are
     # retained only for backwards-compatible config parsing and are never called.
 
-    errors = []
     for provider, base, model, key in providers:
         try:
             content = await call_model(base, model, key, messages)

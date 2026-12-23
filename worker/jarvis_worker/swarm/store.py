@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -15,13 +16,14 @@ class SwarmStore:
         self.tasks_dir = self.root / "tasks"
         self.memory_dir = self.root / "memory"
         self.messages_dir = self.root / "messages"
-        for directory in (self.tasks_dir, self.memory_dir, self.messages_dir):
+        self.checkpoints_dir = self.root / "checkpoints"
+        for directory in (self.tasks_dir, self.memory_dir, self.messages_dir, self.checkpoints_dir):
             directory.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
 
     def _write(self, path: Path, value: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_suffix(path.suffix + ".tmp")
+        temp = path.with_name(path.name + f".tmp-{threading.get_ident()}")
         temp.write_text(json.dumps(value, indent=2, ensure_ascii=False), encoding="utf-8")
         temp.replace(path)
 
@@ -79,6 +81,37 @@ class SwarmStore:
             current["messages"] = messages[-200:]
             self._write(path, current)
             return message
+
+    def append_checkpoint(self, task_id: str, event: str, detail: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Append an immutable recovery checkpoint record for a task."""
+        if Path(task_id).name != task_id:
+            raise ValueError("Invalid task id")
+        path = self.checkpoints_dir / f"{task_id}.jsonl"
+        record = {"task_id": task_id, "event": str(event)[:80], "at": int(time.time()),
+                  "detail": detail or {}}
+        with self._lock:
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record, ensure_ascii=False, default=str)[:4000] + "\n")
+        return record
+
+    def list_checkpoints(self, task_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        if Path(task_id).name != task_id:
+            return []
+        path = self.checkpoints_dir / f"{task_id}.jsonl"
+        if not path.is_file():
+            return []
+        rows: list[dict[str, Any]] = []
+        try:
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines()[-max(1, min(limit, 1000)):]:
+                try:
+                    value = json.loads(line)
+                    if isinstance(value, dict):
+                        rows.append(value)
+                except ValueError:
+                    continue
+        except OSError:
+            return []
+        return rows
 
     def list_messages(self, task_id: str) -> list[dict[str, Any]]:
         if Path(task_id).name != task_id:

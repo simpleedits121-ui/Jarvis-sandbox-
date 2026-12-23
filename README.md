@@ -81,3 +81,13 @@ This is the first geometry milestone, not a finished cinematic character: it has
 ## v0.7 Humanoid Rigging
 
 Character Forge exports a 17-joint humanoid skeleton and per-vertex skin weights in GLB. This milestone improves model usability and deformation support; it does not change the current character appearance or add animation clips yet. See `CHANGELOG_V0.7.md`.
+
+## Part 1 — Intelligence Foundation (branch `part1-intelligence-foundation`)
+
+Part 1 connects real local GGUF reasoning to the JARVIS worker and adds an on-device **Local AI** tab to the Android app. Details, API reference, verification results and honest limitations are in [`docs/PART1_INTELLIGENCE_FOUNDATION.md`](docs/PART1_INTELLIGENCE_FOUNDATION.md); the dev state log is [`docs/PART1_DEV_JOURNAL.md`](docs/PART1_DEV_JOURNAL.md) and the dependency/asset register is [`docs/PART1_THIRD_PARTY.md`](docs/PART1_THIRD_PARTY.md).
+
+- **Real local inference:** llama.cpp is built natively for Android/Termux. The Python worker loads a GGUF you provide and exposes generation/streaming/cancellation plus model scan, import, validation, memory-fit and load/switch/unload endpoints.
+- **Swarm intelligence:** the existing swarm now accepts model-generated plans (validated against the agent/skill registry and a dependency DAG), delegates subtasks to dynamic agents, executes permissioned skills, persists shared SQLite memory, checkpoints progress, retries safely, recovers interrupted tasks, runs one bounded corrective round, and evaluates results. When no model is available it stays in clearly labelled `offline_coordination` mode and ends in `review`.
+- **Android Local AI tab:** import a `.gguf` from device storage into app-private storage, inspect metadata/resources, load it with memory-aware context sizing, chat with streaming token output and cancel. No model weights ship in the APK or repository.
+- **Verified here:** worker pytest `58 passed, 2 skipped`; gated real Qwen2.5-0.5B test `2 passed`; Android `testDebugUnitTest assembleDebug` succeeds with `6/6` JVM tests; the JNI bridge was exercised on the Termux aarch64 JVM with a real GGUF including streaming and cancellation. **Not verified on an Android device:** no adb/emulator was available, so APK installation, SAF import UI and in-app native loading remain device-verification steps.
+- **Security:** AI agents cannot run arbitrary shell commands. Sensitive permissions (`workspace.delete`, `blender.execute`, `shell.execute`, `model.manage`, `network.external`) cannot be self-granted and go through approval where applicable. Default worker bind remains loopback.
