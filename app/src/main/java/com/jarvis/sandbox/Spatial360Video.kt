@@ -46,9 +46,8 @@ fun Spatial360Video(
                     isAccessible = true
                 }
                 surface.setOnTouchListener { view: View, event: MotionEvent ->
-                    val handled = tracker.javaClass.getMethod(
-                        "onTouch", View::class.java, MotionEvent::class.java
-                    ).invoke(tracker, view, event) as Boolean
+                    val touchMethod = tracker.javaClass.getDeclaredMethod("onTouch", View::class.java, MotionEvent::class.java).apply { isAccessible = true }
+                    val handled = touchMethod.invoke(tracker, view, event) as Boolean
                     val offset = offsetField.get(tracker) as android.graphics.PointF
                     onCameraRotation(offset.x, offset.y)
                     handled
