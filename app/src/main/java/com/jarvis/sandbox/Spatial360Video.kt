@@ -1,24 +1,30 @@
 package com.jarvis.sandbox
 
 import android.net.Uri
+import android.view.MotionEvent
+import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.input.pointer.pointerInteropFilter
-import android.view.MotionEvent
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.video.spherical.SphericalGLSurfaceView
+import java.lang.reflect.Field
 
 /**
- * Media3 spherical renderer for equirectangular 360-degree video.
- * SphericalGLSurfaceView handles touch-driven yaw/pitch camera rotation.
+ * 360 video surface and the exact touch orientation used by its spherical renderer.
+ * The Media3 touch tracker remains the owner of gesture handling; this listener mirrors
+ * its accumulated yaw/pitch so Compose world-anchored app surfaces use the same camera.
  */
 @Composable
-fun Spatial360Video(uri: Uri?, modifier: Modifier = Modifier, onLookDelta: (Float, Float) -> Unit = {}) {
+fun Spatial360Video(
+    uri: Uri?,
+    modifier: Modifier = Modifier,
+    onCameraRotation: (yawDegrees: Float, pitchDegrees: Float) -> Unit = { _, _ -> }
+) {
     val context = LocalContext.current
     val player = remember(context) { ExoPlayer.Builder(context).build() }
 
@@ -30,6 +36,23 @@ fun Spatial360Video(uri: Uri?, modifier: Modifier = Modifier, onLookDelta: (Floa
         modifier = modifier,
         factory = { viewContext ->
             SphericalGLSurfaceView(viewContext).also { surface ->
+                // Disable gyro so the mirrored touch orientation is the complete camera state.
+                surface.setUseSensorRotation(false)
+                val trackerField = SphericalGLSurfaceView::class.java.getDeclaredField("touchTracker").apply {
+                    isAccessible = true
+                }
+                val tracker = trackerField.get(surface)
+                val offsetField = tracker.javaClass.getDeclaredField("accumulatedTouchOffsetDegrees").apply {
+                    isAccessible = true
+                }
+                surface.setOnTouchListener { view: View, event: MotionEvent ->
+                    val handled = tracker.javaClass.getMethod(
+                        "onTouch", View::class.java, MotionEvent::class.java
+                    ).invoke(tracker, view, event) as Boolean
+                    val offset = offsetField.get(tracker) as android.graphics.PointF
+                    onCameraRotation(offset.x, offset.y)
+                    handled
+                }
                 player.setVideoSurfaceView(surface)
             }
         },
