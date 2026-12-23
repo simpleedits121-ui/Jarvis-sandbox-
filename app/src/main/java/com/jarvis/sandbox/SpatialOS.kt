@@ -1,6 +1,5 @@
 package com.jarvis.sandbox
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -23,12 +22,7 @@ import org.json.JSONObject
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.pointer.pointerInput
@@ -37,7 +31,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalDensity
-import kotlin.math.roundToInt
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 
 private val SpatialBg = Color(0xFF080A0F)
 private val SpatialPanel = Color(0xE61B2029)
@@ -131,8 +127,10 @@ fun TouchSpatialWorkspace(
     var windowNotice by remember { mutableStateOf("") }
     val moduleStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val density = LocalDensity.current
-    var wallpaperYaw by rememberSaveable { mutableFloatStateOf(0f) }
-    var wallpaperPitch by rememberSaveable { mutableFloatStateOf(0f) }
+    var panoramaUriText by rememberSaveable { mutableStateOf<String?>(null) }
+    val panoramaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        panoramaUriText = uri?.toString()
+    }
     var moduleMenuExpanded by remember { mutableStateOf(false) }
     // Keep derived window order/dock membership stable across unrelated UI updates
     // (for example menu and notice changes) instead of sorting/filtering each pass.
@@ -176,48 +174,7 @@ fun TouchSpatialWorkspace(
         Modifier.fillMaxSize()
             .background(SpatialBg)
     ) {
-        Canvas(
-            Modifier.fillMaxSize()
-                .drawWithCache {
-                    // Cache the gradient and grid geometry. Touch panning only redraws
-                    // the lightweight parallax layers instead of rebuilding every line.
-                    val background = Brush.verticalGradient(
-                        listOf(Color(0xFF07182A), Color(0xFF102D45), Color(0xFF050B17))
-                    )
-                    val grid = Path().apply {
-                        val step = 44.dp.toPx()
-                        var x = step / 2f
-                        while (x < size.width) {
-                            moveTo(x, 0f); lineTo(x, size.height); x += step
-                        }
-                        var y = step / 2f
-                        while (y < size.height) {
-                            moveTo(0f, y); lineTo(size.width, y); y += step
-                        }
-                    }
-                    onDrawBehind {
-                        drawRect(background)
-                        drawPath(grid, Color(0xFF8BA0B6).copy(alpha = 0.045f), style = Stroke(0.7.dp.toPx()))
-                        val parallaxX = wallpaperYaw / 360f * size.width * 0.42f
-                        val parallaxY = wallpaperPitch / 110f * size.height * 0.16f
-                        rotate(wallpaperYaw * 0.12f, pivot = center) {
-                            drawCircle(Color(0xFF39C8FF).copy(alpha = 0.12f), size.minDimension * 0.62f,
-                                center.copy(x = center.x + size.width * 0.30f - parallaxX * 0.45f, y = center.y + parallaxY * 0.35f))
-                            drawCircle(Color(0xFF7C65D8).copy(alpha = 0.11f), size.minDimension * 0.43f,
-                                center.copy(x = center.x - size.width * 0.32f - parallaxX, y = center.y - size.height * 0.12f + parallaxY))
-                            drawCircle(Color(0xFF67DFFF).copy(alpha = 0.18f), size.minDimension * 0.22f,
-                                center.copy(x = center.x + size.width * 0.02f - parallaxX * 0.2f, y = center.y + size.height * 0.30f + parallaxY * 0.6f))
-                        }
-                    }
-                }
-                .pointerInput(Unit) {
-                    detectDragGestures { change, drag ->
-                        change.consume()
-                        wallpaperYaw = (wallpaperYaw + drag.x * 0.18f) % 360f
-                        wallpaperPitch = (wallpaperPitch + drag.y * 0.12f).coerceIn(-55f, 55f)
-                    }
-                }
-        ) { }
+        Spatial360Video(uri = panoramaUriText?.let(Uri::parse), modifier = Modifier.fillMaxSize())
 
         Column(Modifier.fillMaxSize()) {
             Row(
@@ -227,7 +184,10 @@ fun TouchSpatialWorkspace(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(if (wallpaperMode) "AMBIENT DISPLAY" else "WORKSPACE CONTROLS", color = Color.White.copy(alpha = 0.92f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.1.sp)
-                    Text(if (wallpaperMode) "CAMERA OFF • LOW POWER" else "ON-DEMAND WINDOWS • MAX 6", color = SpatialMuted, fontSize = 9.sp, letterSpacing = 0.7.sp)
+                    Text(if (wallpaperMode) "360° VIDEO • TOUCH TO LOOK" else "ON-DEMAND WINDOWS • MAX 6", color = SpatialMuted, fontSize = 9.sp, letterSpacing = 0.7.sp)
+                }
+                TextButton(onClick = { panoramaPicker.launch(arrayOf("video/*")) }) {
+                    Text("360° VIDEO", color = SpatialAccent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 }
                 IconButton(onClick = {
                     panels = panels.mapIndexed { index, panel ->
@@ -435,7 +395,7 @@ fun TouchSpatialWorkspace(
             Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.CenterFocusStrong, null, tint = SpatialAccent, modifier = Modifier.size(13.dp))
                 Spacer(Modifier.width(5.dp))
-                Text(if (wallpaperMode) "AMBIENT PANORAMA" else if (windowNotice.isNotEmpty()) windowNotice else if (panels.isEmpty()) "LIGHTWEIGHT DESKTOP • OPEN AN APP FROM +" else "TOUCH PAN TO LOOK • PINCH TO SCALE • TWIST TO ROTATE", color = SpatialMuted, fontSize = 8.sp)
+                Text(if (wallpaperMode) "AMBIENT PANORAMA" else if (windowNotice.isNotEmpty()) windowNotice else if (panels.isEmpty()) "LIGHTWEIGHT DESKTOP • OPEN AN APP FROM +" else "DRAG BACKGROUND TO LOOK • FLOATING APPS ABOVE 360°", color = SpatialMuted, fontSize = 8.sp)
             }
         }
     }
