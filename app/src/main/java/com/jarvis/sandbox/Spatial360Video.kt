@@ -7,6 +7,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.input.pointer.pointerInteropFilter
+import android.view.MotionEvent
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.video.spherical.SphericalGLSurfaceView
@@ -16,7 +18,7 @@ import androidx.media3.exoplayer.video.spherical.SphericalGLSurfaceView
  * SphericalGLSurfaceView handles touch-driven yaw/pitch camera rotation.
  */
 @Composable
-fun Spatial360Video(uri: Uri?, modifier: Modifier = Modifier) {
+fun Spatial360Video(uri: Uri?, modifier: Modifier = Modifier, onLookDelta: (Float, Float) -> Unit = {}) {
     val context = LocalContext.current
     val player = remember(context) { ExoPlayer.Builder(context).build() }
 
