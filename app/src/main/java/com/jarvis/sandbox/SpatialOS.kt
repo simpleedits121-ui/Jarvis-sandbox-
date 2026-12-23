@@ -125,6 +125,8 @@ fun TouchSpatialWorkspace(
         mutableStateOf(emptyList<FloatingPanel>())
     }
     var windowNotice by remember { mutableStateOf("") }
+    var cameraYaw by rememberSaveable { mutableFloatStateOf(0f) }
+    var cameraPitch by rememberSaveable { mutableFloatStateOf(0f) }
     val moduleStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val density = LocalDensity.current
     var panoramaUriText by rememberSaveable { mutableStateOf<String?>(null) }
@@ -151,8 +153,9 @@ fun TouchSpatialWorkspace(
             title = module.uppercase(),
             subtitle = "ON-DEMAND APPLICATION",
             kind = "module",
-            x = 12f + ((id - 1) % 3) * 18f,
-            y = 18f + ((id - 1) % 3) * 24f,
+            // Fixed world-space anchor: yaw and pitch, not screen coordinates.
+            x = (((id - 1) * 55f + 12f + 180f) % 360f) - 180f,
+            y = (((id - 1) % 3) - 1) * 12f,
             moduleName = module
         )
         focused = id
@@ -174,7 +177,10 @@ fun TouchSpatialWorkspace(
         Modifier.fillMaxSize()
             .background(SpatialBg)
     ) {
-        Spatial360Video(uri = panoramaUriText?.let(Uri::parse), modifier = Modifier.fillMaxSize())
+        Spatial360Video(uri = panoramaUriText?.let(Uri::parse), modifier = Modifier.fillMaxSize(), onLookDelta = { dx, dy ->
+            cameraYaw = ((cameraYaw - dx * 0.16f + 540f) % 360f) - 180f
+            cameraPitch = (cameraPitch + dy * 0.12f).coerceIn(-75f, 75f)
+        })
 
         Column(Modifier.fillMaxSize()) {
             Row(
@@ -184,14 +190,14 @@ fun TouchSpatialWorkspace(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(if (wallpaperMode) "AMBIENT DISPLAY" else "WORKSPACE CONTROLS", color = Color.White.copy(alpha = 0.92f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.1.sp)
-                    Text(if (wallpaperMode) "360° VIDEO • TOUCH TO LOOK" else "ON-DEMAND WINDOWS • MAX 6", color = SpatialMuted, fontSize = 9.sp, letterSpacing = 0.7.sp)
+                    Text(if (wallpaperMode) "360° VIDEO • TOUCH TO LOOK" else "WORLD-ANCHORED APPS • MAX 6", color = SpatialMuted, fontSize = 9.sp, letterSpacing = 0.7.sp)
                 }
                 TextButton(onClick = { panoramaPicker.launch(arrayOf("video/*")) }) {
                     Text("360° VIDEO", color = SpatialAccent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 }
                 IconButton(onClick = {
                     panels = panels.mapIndexed { index, panel ->
-                        panel.copy(x = 12f, y = 18f + (index % 3) * 22f, scale = 1f, rotation = 0f, minimized = false)
+                        panel.copy(scale = 1f, rotation = 0f, minimized = false)
                     }
                     focused = panels.lastOrNull()?.id ?: -1
                 }) { Icon(Icons.Default.RestartAlt, "Reset layout", tint = SpatialAccent) }
@@ -215,11 +221,11 @@ fun TouchSpatialWorkspace(
                 val maxHeightDp = maxHeight
                 orderedPanels.forEach { panel ->
                     key(panel.id) {
-                    if (!panel.minimized) {
+                    if (!panel.minimized && visibleInView) {
                         // Size windows from the actual viewport. Fixed minimums caused
                         // overflow on narrow phones and short landscape workspaces.
-                        val width = (maxWidthDp * 0.92f).coerceAtMost(520.dp).coerceAtLeast(1.dp)
-                        val panelHeight = (maxHeightDp * 0.82f).coerceAtMost(620.dp).coerceAtLeast(1.dp)
+                        val width = (maxWidthDp * 0.46f).coerceAtMost(340.dp).coerceAtLeast(1.dp)
+                        val panelHeight = (maxHeightDp * 0.56f).coerceAtMost(430.dp).coerceAtLeast(1.dp)
                         // A window cannot be scaled beyond the current viewport. Clamp
                         // restored scale values too, since screen orientation may change.
                         val maxScale = minOf(1.18f, maxWidthDp.value / width.value, maxHeightDp.value / panelHeight.value).coerceAtLeast(0.82f)
@@ -232,8 +238,14 @@ fun TouchSpatialWorkspace(
                         val minPanelY = scaleOverflowY.value
                         val maxPanelX = (maxWidthDp - width - scaleOverflowX).coerceAtLeast(0.dp).value
                         val maxPanelY = (maxHeightDp - panelHeight - scaleOverflowY).coerceAtLeast(0.dp).value
-                        val panelX = panel.x.coerceIn(minPanelX, maxPanelX)
-                        val panelY = panel.y.coerceIn(minPanelY, maxPanelY)
+                        val relativeYaw = (((panel.x - cameraYaw + 540f) % 360f) - 180f)
+                        val relativePitch = panel.y - cameraPitch
+                        val visibleInView = kotlin.math.abs(relativeYaw) < 58f && kotlin.math.abs(relativePitch) < 42f
+                        val focal = maxWidthDp.value * 0.42f
+                        val projectedCenterX = maxWidthDp.value / 2f + kotlin.math.tan(Math.toRadians(relativeYaw.toDouble())).toFloat() * focal
+                        val projectedCenterY = maxHeightDp.value / 2f - kotlin.math.tan(Math.toRadians(relativePitch.toDouble())).toFloat() * focal
+                        val panelX = (projectedCenterX - width.value / 2f).coerceIn(minPanelX, maxPanelX)
+                        val panelY = (projectedCenterY - panelHeight.value / 2f).coerceIn(minPanelY, maxPanelY)
                         Card(
                             modifier = Modifier
                                  .offset(x = panelX.dp, y = panelY.dp)
@@ -265,14 +277,8 @@ fun TouchSpatialWorkspace(
                                         focused = panel.id
                                         updatePanel(panel.id) { current ->
                                             current.copy(
-                                                x = (current.x + with(density) { pan.x.toDp().value }).coerceIn(
-                                                    width.value * ((current.scale - 1f).coerceAtLeast(0f) / 2f),
-                                                    (maxWidthDp - width - width * ((current.scale - 1f).coerceAtLeast(0f) / 2f)).coerceAtLeast(0.dp).value
-                                                ),
-                                                y = (current.y + with(density) { pan.y.toDp().value }).coerceIn(
-                                                    panelHeight.value * ((current.scale - 1f).coerceAtLeast(0f) / 2f),
-                                                    (maxHeightDp - panelHeight - panelHeight * ((current.scale - 1f).coerceAtLeast(0f) / 2f)).coerceAtLeast(0.dp).value
-                                                ),
+                                                x = (current.x + with(density) { pan.x.toDp().value } / maxWidthDp.value * 100f).coerceIn(-170f, 170f),
+                                                y = (current.y - with(density) { pan.y.toDp().value } / maxHeightDp.value * 70f).coerceIn(-65f, 65f),
                                                 scale = (current.scale * zoomChange).coerceIn(
                                                     0.82f,
                                                     minOf(1.18f, maxWidthDp.value / width.value, maxHeightDp.value / panelHeight.value).coerceAtLeast(0.82f)
@@ -362,7 +368,7 @@ fun TouchSpatialWorkspace(
                                         Text("Choose an application from the + launcher.", color = SpatialMuted, fontSize = 9.sp)
                                     }
                                 }
-                                Text("DRAG TO MOVE  •  PINCH TO SCALE  •  TWIST TO ROTATE", color = SpatialAccent.copy(alpha = 0.8f), fontSize = 7.sp, letterSpacing = 0.45.sp)
+                                Text("DRAG TO REPOSITION IN SPACE • PINCH TO SCALE • TWIST TO ROTATE", color = SpatialAccent.copy(alpha = 0.8f), fontSize = 7.sp, letterSpacing = 0.45.sp)
                             }
                         }
                     }
@@ -395,7 +401,7 @@ fun TouchSpatialWorkspace(
             Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.CenterFocusStrong, null, tint = SpatialAccent, modifier = Modifier.size(13.dp))
                 Spacer(Modifier.width(5.dp))
-                Text(if (wallpaperMode) "AMBIENT PANORAMA" else if (windowNotice.isNotEmpty()) windowNotice else if (panels.isEmpty()) "LIGHTWEIGHT DESKTOP • OPEN AN APP FROM +" else "DRAG BACKGROUND TO LOOK • FLOATING APPS ABOVE 360°", color = SpatialMuted, fontSize = 8.sp)
+                Text(if (wallpaperMode) "AMBIENT PANORAMA" else if (windowNotice.isNotEmpty()) windowNotice else if (panels.isEmpty()) "LIGHTWEIGHT DESKTOP • OPEN AN APP FROM +" else "ROTATE VIEW • APPS ARE ANCHORED IN 360° SPACE", color = SpatialMuted, fontSize = 8.sp)
             }
         }
     }
