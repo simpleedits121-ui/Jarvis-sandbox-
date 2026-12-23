@@ -192,7 +192,7 @@ fun TouchSpatialWorkspace(
 
         Column(Modifier.fillMaxSize()) {
             Row(
-                Modifier.align(Alignment.End).padding(top = 62.dp, end = 10.dp).clip(RoundedCornerShape(24.dp)).background(Color(0xD9161B23)).padding(horizontal = 8.dp, vertical = 2.dp),
+                Modifier.align(Alignment.End).padding(top = 12.dp, end = 10.dp).clip(RoundedCornerShape(24.dp)).background(Color(0xD9161B23)).padding(horizontal = 8.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -230,7 +230,7 @@ fun TouchSpatialWorkspace(
                 }
             }
 
-            BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = 6.dp)) {
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(bottom = 6.dp)) {
                 val maxWidthDp = maxWidth
                 val maxHeightDp = maxHeight
                 orderedPanels.forEach { panel ->
