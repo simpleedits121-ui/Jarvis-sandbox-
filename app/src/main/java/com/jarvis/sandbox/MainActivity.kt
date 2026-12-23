@@ -39,7 +39,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val Bg = Color(0xFF080D16)
-private val Panel = Color(0xFF111B2B)
+private val Panel = Color(0xB8111B2B)
 private val Accent = Color(0xFF55D6FF)
 private val Muted = Color(0xFF91A4BC)
 
@@ -141,7 +141,7 @@ fun SandboxApp(workspace: File) {
     }
 
     MaterialTheme(colorScheme = darkColorScheme(
-        background = Bg, surface = Panel, primary = Accent,
+        background = Bg, surface = Panel, surfaceVariant = Color(0xA91A2A3B), primary = Accent,
         onBackground = Color.White, onSurface = Color.White
     )) {
         Scaffold(
@@ -168,7 +168,7 @@ fun SandboxApp(workspace: File) {
                             }
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = Bg,
+                            containerColor = Color(0xB80B111B),
                             titleContentColor = Color.White
                         ),
                         actions = {
@@ -183,9 +183,10 @@ fun SandboxApp(workspace: File) {
             bottomBar = {
                 if (page != "Spatial OS") {
                     NavigationBar(
-                        containerColor = Color(0xFF0B111B),
+                        containerColor = Color(0xB80B111B),
                         contentColor = Color.White,
                         tonalElevation = 0.dp,
+                        modifier = Modifier.border(0.6.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)),
                         windowInsets = NavigationBarDefaults.windowInsets
                     ) {
                         listOf("Home", "Files", "Agent", "Swarm", "Spatial OS").forEach { item ->
