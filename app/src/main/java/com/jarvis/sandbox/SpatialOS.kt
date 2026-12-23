@@ -370,8 +370,8 @@ fun TouchSpatialWorkspace(
                                                 } else {
                                                     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
                                                         horizontalAlignment = Alignment.CenterHorizontally) {
-                                                        Text("SUSPENDED TO SAVE MEMORY", color = SpatialAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                                        Text("Tap this window to resume. Only the focused app is active.", color = SpatialMuted, fontSize = 10.sp)
+                                                        Text("PAUSED IN BACKGROUND", color = SpatialAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                        Text("Tap to bring this app forward. Its saved state is retained.", color = SpatialMuted, fontSize = 10.sp)
                                                     }
                                                 }
                                             }
