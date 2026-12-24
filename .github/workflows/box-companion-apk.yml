@@ -51,32 +51,47 @@ jobs:
           cd third_party/Box/Android/src
           sed -i 's/^android.newDsl=true$/android.newDsl=false/' gradle.properties
           grep -qx 'android.newDsl=false' gradle.properties
-      - name: Migrate deprecated Kotlin compiler options for current Kotlin Gradle plugin
+      - name: Migrate Kotlin compiler options in all Android modules
         shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import re
-          p = Path("third_party/Box/Android/src/app/build.gradle.kts")
-          s = p.read_text()
-          pattern = r'  kotlinOptions\s*\{[\s\S]*?\n  \}'
-          s2, count = re.subn(pattern, '', s)
-          if count != 1:
-              raise SystemExit(f"Expected exactly one kotlinOptions block, removed {count}")
-          s2 = s2.rstrip() + '''
 
-          // Kotlin 2.5 compiler configuration belongs to the Kotlin extension,
-          // not inside the Android DSL block.
-          kotlin {
-            compilerOptions {
-              jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
-              freeCompilerArgs.add("-Xcontext-receivers")
-            }
-          }
-          '''
-          p.write_text(s2)
+          root = Path("third_party/Box/Android/src")
+          modules = ["app", "smollm", "stablediffusion", "whisper"]
+          for module in modules:
+              path = root / module / "build.gradle.kts"
+              source = path.read_text()
+              # Remove any previously injected compiler extension to make this step idempotent.
+              source = re.sub(
+                  r"\n// Kotlin 2\.5 compiler configuration belongs[\s\S]*?\n}\s*$",
+                  "",
+                  source,
+              )
+              source, count = re.subn(
+                  r"(?m)^    kotlinOptions\s*\{[\s\S]*?^    }\s*\n",
+                  "",
+                  source,
+              )
+              if count != 1:
+                  raise SystemExit(f"{path}: expected one kotlinOptions block, found {count}")
+              extra = '\n      freeCompilerArgs.add("-Xcontext-receivers")' if module == "app" else ""
+              source = source.rstrip() + f"""
+
+          // Kotlin 2.5 compiler configuration.
+          kotlin {{
+            compilerOptions {{
+              jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11){extra}
+            }}
+          }}
+          """
+              path.write_text(source)
+              print(f"Migrated {path}")
           PY
-          grep -n -A5 'kotlin {' third_party/Box/Android/src/app/build.gradle.kts
+          for module in app smollm stablediffusion whisper; do
+            grep -n -A4 'kotlin {' "third_party/Box/Android/src/$module/build.gradle.kts"
+          done
       - name: Build upstream Box debug APK
         shell: bash
         run: |
