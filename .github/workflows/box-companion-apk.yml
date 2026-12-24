@@ -49,7 +49,8 @@ jobs:
         shell: bash
         run: |
           cd third_party/Box/Android/src
-          printf '\\nandroid.newDsl=false\\n' >> gradle.properties
+          sed -i 's/^android.newDsl=true$/android.newDsl=false/' gradle.properties
+          grep -qx 'android.newDsl=false' gradle.properties
       - name: Build upstream Box debug APK
         shell: bash
         run: |
