@@ -51,6 +51,25 @@ jobs:
           cd third_party/Box/Android/src
           sed -i 's/^android.newDsl=true$/android.newDsl=false/' gradle.properties
           grep -qx 'android.newDsl=false' gradle.properties
+      - name: Migrate deprecated Kotlin compiler options for current Kotlin Gradle plugin
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("third_party/Box/Android/src/app/build.gradle.kts")
+          s = p.read_text()
+          pattern = r'  kotlinOptions\\s*\\{\\s*jvmTarget\\s*=\\s*"11"\\s*freeCompilerArgs\\s*\\+=\\s*"\\-Xcontext-receivers"\\s*\\}'
+          replacement = '''  compilerOptions {
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
+            freeCompilerArgs.add("-Xcontext-receivers")
+          }'''
+          s2, count = re.subn(pattern, replacement, s)
+          if count != 1:
+              raise SystemExit(f"Expected exactly one kotlinOptions block, replaced {count}")
+          p.write_text(s2)
+          PY
+          grep -A3 'compilerOptions' third_party/Box/Android/src/app/build.gradle.kts
       - name: Build upstream Box debug APK
         shell: bash
         run: |
