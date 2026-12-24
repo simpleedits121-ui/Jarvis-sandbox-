@@ -59,7 +59,7 @@ jobs:
           import re
           p = Path("third_party/Box/Android/src/app/build.gradle.kts")
           s = p.read_text()
-          pattern = r'  kotlinOptions\\s*\\{\\s*jvmTarget\\s*=\\s*"11"\\s*freeCompilerArgs\\s*\\+=\\s*"\\-Xcontext-receivers"\\s*\\}'
+          pattern = r'  kotlinOptions\s*\{[\s\S]*?\n  \}'
           replacement = '''  compilerOptions {
             jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
             freeCompilerArgs.add("-Xcontext-receivers")
