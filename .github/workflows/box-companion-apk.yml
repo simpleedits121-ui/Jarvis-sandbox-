@@ -60,16 +60,23 @@ jobs:
           p = Path("third_party/Box/Android/src/app/build.gradle.kts")
           s = p.read_text()
           pattern = r'  kotlinOptions\s*\{[\s\S]*?\n  \}'
-          replacement = '''  compilerOptions {
-            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
-            freeCompilerArgs.add("-Xcontext-receivers")
-          }'''
-          s2, count = re.subn(pattern, replacement, s)
+          s2, count = re.subn(pattern, '', s)
           if count != 1:
-              raise SystemExit(f"Expected exactly one kotlinOptions block, replaced {count}")
+              raise SystemExit(f"Expected exactly one kotlinOptions block, removed {count}")
+          s2 = s2.rstrip() + '''
+
+          // Kotlin 2.5 compiler configuration belongs to the Kotlin extension,
+          // not inside the Android DSL block.
+          kotlin {
+            compilerOptions {
+              jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
+              freeCompilerArgs.add("-Xcontext-receivers")
+            }
+          }
+          '''
           p.write_text(s2)
           PY
-          grep -A3 'compilerOptions' third_party/Box/Android/src/app/build.gradle.kts
+          grep -n -A5 'kotlin {' third_party/Box/Android/src/app/build.gradle.kts
       - name: Build upstream Box debug APK
         shell: bash
         run: |
