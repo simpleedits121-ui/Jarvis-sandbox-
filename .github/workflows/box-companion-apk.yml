@@ -45,6 +45,11 @@ jobs:
           test -f third_party/Box/Android/src/stable-diffusion.cpp/CMakeLists.txt
           test -f third_party/Box/Android/src/whisper.cpp/CMakeLists.txt
           git -C third_party/Box rev-parse HEAD
+      - name: Apply AGP 9 Kotlin DSL compatibility workaround
+        shell: bash
+        run: |
+          cd third_party/Box/Android/src
+          printf '\\nandroid.newDsl=false\\n' >> gradle.properties
       - name: Build upstream Box debug APK
         shell: bash
         run: |
