@@ -65,12 +65,12 @@ jobs:
               source = path.read_text()
               # Remove any previously injected compiler extension to make this step idempotent.
               source = re.sub(
-                  r"\n// Kotlin 2\.5 compiler configuration belongs[\s\S]*?\n}\s*$",
+                  r"\n// JARVIS CI Kotlin compiler configuration\nkotlin \{[\s\S]*?\n\}\s*$",
                   "",
                   source,
               )
               source, count = re.subn(
-                  r"(?m)^[ \\t]*kotlinOptions[ \\t]*\\{[\\s\\S]*?^[ \\t]*\\}[ \\t]*\\n",
+                  r"(?m)^[ \t]*kotlinOptions[ \t]*\{[\s\S]*?^[ \t]*\}[ \t]*\n",
                   "",
                   source,
               )
