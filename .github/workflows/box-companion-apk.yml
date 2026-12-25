@@ -56,55 +56,54 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import re
 
           root = Path("third_party/Box/Android/src")
           modules = ["app", "smollm", "stablediffusion", "whisper"]
 
-          def remove_kotlin_options(text, path):
-              # These upstream blocks contain only scalar assignments; match the
-              # complete block regardless of its indentation (app uses 2 spaces,
-              # library modules use 4).
-              pattern = re.compile(
-                  r"(?m)^[ \\t]*kotlinOptions[ \\t]*\\{[^\\n]*\\n"
-                  r"(?:[ \\t]+[^\\n]*\\n)*?"
-                  r"^[ \\t]*\\}[ \\t]*\\n"
-              )
-              text, count = pattern.subn("", text)
-              if count > 1:
-                  raise SystemExit(f"{path}: found {count} kotlinOptions blocks; refusing ambiguous rewrite")
-              if count == 0 and "compilerOptions" not in text:
-                  raise SystemExit(f"{path}: neither legacy kotlinOptions nor compilerOptions found")
-              return text, count
+          def remove_block(lines, start):
+              depth = 0
+              opened = False
+              for index in range(start, len(lines)):
+                  line = lines[index]
+                  depth += line.count("{") - line.count("}")
+                  opened = opened or "{" in line
+                  if opened and depth == 0:
+                      return lines[:start] + lines[index + 1:]
+              raise SystemExit(f"Unclosed Kotlin DSL block at line {start + 1}")
 
           for module in modules:
               path = root / module / "build.gradle.kts"
-              source = path.read_text()
-              # Remove only our own prior block; safe to rerun.
-              source = re.sub(
-                  r"(?m)^// JARVIS CI Kotlin compiler configuration\\n"
-                  r"kotlin \\{[\\s\\S]*?^\\}\\s*$",
+              lines = path.read_text().splitlines()
+              # Remove a previous generated block by its unique marker.
+              marker = "// JARVIS CI Kotlin compiler configuration"
+              if marker in lines:
+                  marker_index = lines.index(marker)
+                  lines = remove_block(lines, marker_index + 1)
+                  lines = lines[:marker_index] + lines[marker_index + 1:]
+              # Remove the legacy block using brace depth, not a fragile regex.
+              legacy = [i for i, line in enumerate(lines) if line.strip().startswith("kotlinOptions") and "{" in line]
+              if len(legacy) > 1:
+                  raise SystemExit(f"{path}: multiple kotlinOptions blocks: {legacy}")
+              if legacy:
+                  lines = remove_block(lines, legacy[0])
+              # Keep the app's required context-receivers compiler argument.
+              extra = '    freeCompilerArgs.add("-Xcontext-receivers")' if module == "app" else ""
+              block = [
                   "",
-                  source,
-              )
-              source, legacy_count = remove_kotlin_options(source, path)
-              # If upstream already uses the modern DSL, do not inject a duplicate.
-              if "compilerOptions" not in source:
-                  extra = '\\n      freeCompilerArgs.add("-Xcontext-receivers")' if module == "app" else ""
-                  source = source.rstrip() + f"""
-          
-          // JARVIS CI Kotlin compiler configuration
-          kotlin {{
-            compilerOptions {{
-              jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11){extra}
-            }}
-          }}
-          """
-              path.write_text(source)
-              print(f"Checked {path}: removed {legacy_count} legacy block(s)")
+                  marker,
+                  "kotlin {",
+                  "  compilerOptions {",
+                  "    jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)",
+              ]
+              if extra:
+                  block.append(extra)
+              block += ["  }", "}"]
+              lines += block
+              path.write_text("\\n".join(lines) + "\\n")
+              print(f"Migrated {path}; legacy blocks removed: {len(legacy)}")
           PY
           for module in app smollm stablediffusion whisper; do
-            grep -n -A5 'compilerOptions' "third_party/Box/Android/src/$module/build.gradle.kts" || true
+            grep -n -A5 'compilerOptions' "third_party/Box/Android/src/$module/build.gradle.kts"
           done
       - name: Build upstream Box debug APK
         shell: bash
