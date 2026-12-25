@@ -97,8 +97,8 @@ jobs:
                   raise SystemExit(f"{path}: multiple kotlinOptions blocks: {legacy}")
               if legacy:
                   lines = remove_block(lines, legacy[0])
-              # Keep the app's required context-receivers compiler argument.
-              extra = '    freeCompilerArgs.add("-Xcontext-receivers")' if module == "app" else ""
+              # Kotlin 2.5.0 removed -Xcontext-receivers; do not re-add it.
+              extra = ""
               block = [
                   "",
                   marker,
