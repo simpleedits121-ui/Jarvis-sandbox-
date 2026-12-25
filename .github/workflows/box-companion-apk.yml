@@ -60,25 +60,39 @@ jobs:
 
           root = Path("third_party/Box/Android/src")
           modules = ["app", "smollm", "stablediffusion", "whisper"]
+
+          def remove_kotlin_options(text, path):
+              # These upstream blocks contain only scalar assignments; match the
+              # complete block regardless of its indentation (app uses 2 spaces,
+              # library modules use 4).
+              pattern = re.compile(
+                  r"(?m)^[ \\t]*kotlinOptions[ \\t]*\\{[^\\n]*\\n"
+                  r"(?:[ \\t]+[^\\n]*\\n)*?"
+                  r"^[ \\t]*\\}[ \\t]*\\n"
+              )
+              text, count = pattern.subn("", text)
+              if count > 1:
+                  raise SystemExit(f"{path}: found {count} kotlinOptions blocks; refusing ambiguous rewrite")
+              if count == 0 and "compilerOptions" not in text:
+                  raise SystemExit(f"{path}: neither legacy kotlinOptions nor compilerOptions found")
+              return text, count
+
           for module in modules:
               path = root / module / "build.gradle.kts"
               source = path.read_text()
-              # Remove any previously injected compiler extension to make this step idempotent.
+              # Remove only our own prior block; safe to rerun.
               source = re.sub(
-                  r"\n// JARVIS CI Kotlin compiler configuration\nkotlin \{[\s\S]*?\n\}\s*$",
+                  r"(?m)^// JARVIS CI Kotlin compiler configuration\\n"
+                  r"kotlin \\{[\\s\\S]*?^\\}\\s*$",
                   "",
                   source,
               )
-              source, count = re.subn(
-                  r"(?m)^[ \t]*kotlinOptions[ \t]*\{[\s\S]*?^[ \t]*\}[ \t]*\n",
-                  "",
-                  source,
-              )
-              if count != 1:
-                  raise SystemExit(f"{path}: expected one kotlinOptions block, found {count}")
-              extra = '\n      freeCompilerArgs.add("-Xcontext-receivers")' if module == "app" else ""
-              source = source.rstrip() + f"""
-
+              source, legacy_count = remove_kotlin_options(source, path)
+              # If upstream already uses the modern DSL, do not inject a duplicate.
+              if "compilerOptions" not in source:
+                  extra = '\\n      freeCompilerArgs.add("-Xcontext-receivers")' if module == "app" else ""
+                  source = source.rstrip() + f"""
+          
           // JARVIS CI Kotlin compiler configuration
           kotlin {{
             compilerOptions {{
@@ -87,10 +101,10 @@ jobs:
           }}
           """
               path.write_text(source)
-              print(f"Migrated {path}")
+              print(f"Checked {path}: removed {legacy_count} legacy block(s)")
           PY
           for module in app smollm stablediffusion whisper; do
-            grep -n -A4 'kotlin {' "third_party/Box/Android/src/$module/build.gradle.kts"
+            grep -n -A5 'compilerOptions' "third_party/Box/Android/src/$module/build.gradle.kts" || true
           done
       - name: Build upstream Box debug APK
         shell: bash
