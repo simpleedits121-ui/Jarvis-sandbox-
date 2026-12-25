@@ -99,7 +99,7 @@ jobs:
                   block.append(extra)
               block += ["  }", "}"]
               lines += block
-              path.write_text("\\n".join(lines) + "\\n")
+              path.write_text("\n".join(lines) + "\n")
               print(f"Migrated {path}; legacy blocks removed: {len(legacy)}")
           PY
           for module in app smollm stablediffusion whisper; do
