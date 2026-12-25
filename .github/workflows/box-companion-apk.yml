@@ -70,7 +70,7 @@ jobs:
                   source,
               )
               source, count = re.subn(
-                  r"(?m)^    kotlinOptions\s*\{[\s\S]*?^    }\s*\n",
+                  r"(?m)^[ \\t]*kotlinOptions[ \\t]*\\{[\\s\\S]*?^[ \\t]*\\}[ \\t]*\\n",
                   "",
                   source,
               )
@@ -79,7 +79,7 @@ jobs:
               extra = '\n      freeCompilerArgs.add("-Xcontext-receivers")' if module == "app" else ""
               source = source.rstrip() + f"""
 
-          // Kotlin 2.5 compiler configuration.
+          // JARVIS CI Kotlin compiler configuration
           kotlin {{
             compilerOptions {{
               jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11){extra}
