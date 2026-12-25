@@ -36,7 +36,7 @@ jobs:
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)
           yes | "$SDKMANAGER" --licenses || true
-          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0" "cmake;3.22.1" "ndk;27.2.12479018"
+          "$SDKMANAGER" --install "platforms;android-37.2" "build-tools;37.0.0" "cmake;3.22.1" "ndk;27.2.12479018"
       - name: Verify upstream checkout and native submodules
         shell: bash
         run: |
@@ -51,6 +51,17 @@ jobs:
           cd third_party/Box/Android/src
           sed -i 's/^android.newDsl=true$/android.newDsl=false/' gradle.properties
           grep -qx 'android.newDsl=false' gradle.properties
+          # Current AndroidX dependencies require API 37.2; only compileSdk changes.
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("app/build.gradle.kts")
+          source = path.read_text()
+          old = "compileSdk = 36"
+          new = "compileSdk {\n    version = release(37) {\n      minorApiLevel = 2\n    }\n  }"
+          if source.count(old) != 1:
+              raise SystemExit("Expected exactly one upstream compileSdk = 36 declaration")
+          path.write_text(source.replace(old, new))
+          PY
       - name: Migrate Kotlin compiler options in all Android modules
         shell: bash
         run: |
