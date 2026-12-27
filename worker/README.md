@@ -143,3 +143,23 @@ This ledger tracks coordination and reported progress; it does not independently
 ### First procedural terrain construction worker
 
 NanoSwarm region builds now accept create_terrain_chunk alongside primitive placement. A terrain chunk stores editable width, depth, amplitude, grid resolution, and deterministic seed parameters. The local GLB exporter converts it into a triangulated heightfield mesh with generated normals. Height samples are evaluated in world coordinates from the chunk transform, so adjacent chunks with matching seed, grid spacing and amplitude share exact edge heights and central-difference normals. Resolution is bounded to 2–64 cells per axis (maximum 4,225 vertices per chunk). This is procedural heightfield terrain, not voxel/SDF underground geometry or a full erosion simulation.
+
+
+### BOT-001 real triangle-mesh worker
+
+BOT-001 is a separate geometry path from the primitive scene blockout. It accepts OBJ or indexed triangle-mesh JSON, inspects vertex/face counts, local bounds, boundary edges, non-manifold edges and degenerate faces, and can split one in-bounds triangle by adding its centroid and replacing the face with three triangles. The operation checks the expected mesh revision, validates the staged result, and atomically persists the new geometry with a before/after SHA-256 report. A rollback restores the previous geometry as a new revision. Failed bounds, validation or revision checks leave the stored mesh unchanged. The worker uses standard-library Python and caps each mesh at 20,000 vertices / 40,000 faces, OBJ uploads at 8 MiB, and the store at 128 meshes.
+
+- `POST /api/v1/spatial/meshes` accepts `{"name":"Triangle","vertices":[[0,0,0],[1,0,0],[0,1,0]],"faces":[[0,1,2]]}`.
+- `POST /api/v1/spatial/meshes/obj` accepts `{"name":"Triangle","obj":"v 0 0 0\\nv 1 0 0\\nv 0 1 0\\nf 1 2 3\\n"}`. Polygon faces are fan-triangulated; positive and negative vertex indices are supported.
+- `GET /api/v1/spatial/bot-001` returns BOT-001 state and compact summaries of its persisted meshes.
+- `GET /api/v1/spatial/meshes/{mesh_id}/inspect` returns topology and revision evidence.
+- `GET /api/v1/spatial/meshes/{mesh_id}` returns the persisted indexed geometry and operation history.
+- `POST /api/v1/spatial/meshes/{mesh_id}/bot-001/split-face` accepts `face_index`, `expected_revision`, a bot `position` / `rotation`, and world-space `bounds` with `min` / `max` vectors.
+- `GET /api/v1/spatial/meshes/{mesh_id}/export.obj` exports the actual current mesh with its revision and SHA-256 in response headers.
+- `POST /api/v1/spatial/meshes/{mesh_id}/bot-001/rollback` accepts the current `expected_revision` and restores the prior mesh once.
+
+The Android Spatial Forge screen can import an OBJ through the system document picker, split its first face, save the current mesh as OBJ, and roll back the latest split. GLB decoding is not implemented. This is one bounded geometry worker, not yet a cooperative multi-bot swarm.
+
+### Bounded shared-mesh bot coordinator
+
+`GET /api/v1/spatial/swarm` reports persisted bot/task counters and resource metrics. `POST /api/v1/spatial/meshes/{mesh_id}/swarm/construction` accepts distinct stable `face_ids`, `bot_count` (1–100), and a world-space `bounds` box. Each logical bot receives real face-split work against the same persistent mesh. At most four worker threads are scheduled; mesh commits are serialized under the geometry runtime lock, each commit advances the mesh revision, and inverse patches are scoped to their originating operation. Duplicate face assignments and active face-region leases are rejected. Failed tasks can be resubmitted through `POST /api/v1/spatial/swarm/runs/{run_id}/recover` with corrected bounds. Task queues cap at 500. This is bounded local coordination, not yet distributed execution or true parallel mesh commit.

@@ -717,6 +717,8 @@ def character_download(job_id: str, filename: str, authorization: str | None = H
 # --- JARVIS Swarm v0.4: offline coordination API ---
 from .swarm import SwarmRuntime
 from .spatial import SpatialEngine
+from .spatial.nanobot import GeometryNanobotRuntime
+from .swarm.nanobots import NanobotCoordinator
 from .spatial.export import export_scene as export_spatial_scene
 from .spatial.export import _quaternion as spatial_quaternion
 
@@ -1452,6 +1454,175 @@ class SpatialOperationRequest(BaseModel):
     worker: str = "manual"
 
 SPATIAL = SpatialEngine(APP_ROOT)
+BOT001 = GeometryNanobotRuntime(APP_ROOT)
+NANOBOT_SWARM = NanobotCoordinator(APP_ROOT, BOT001)
+
+
+@app.get("/api/v1/spatial/bot-001")
+def spatial_bot001_state(authorization: str | None = Header(default=None)):
+    auth(authorization)
+    return BOT001.snapshot()
+
+
+class MeshImportRequest(BaseModel):
+    name: str = Field(default="Imported mesh", min_length=1, max_length=96)
+    vertices: list[Any]
+    faces: list[Any]
+
+
+class ObjMeshImportRequest(BaseModel):
+    name: str = Field(default="Imported OBJ", min_length=1, max_length=96)
+    obj: str = Field(min_length=1, max_length=8 * 1024 * 1024)
+
+
+class Bot001SplitFaceRequest(BaseModel):
+    bot_id: str = Field(default="BOT-001", min_length=1, max_length=64)
+    face_index: int = Field(ge=0)
+    expected_revision: int = Field(ge=1)
+    position: list[Any]
+    rotation: list[Any]
+    bounds: dict[str, Any]
+
+
+class Bot001RollbackRequest(BaseModel):
+    expected_revision: int = Field(ge=2)
+
+
+class NanobotConstructionRequest(BaseModel):
+    face_ids: bounded_list(str, 1, 500)
+    bot_count: int = Field(ge=1, le=100)
+    bounds: dict[str, Any]
+    task_id: str | None = Field(default=None, max_length=128)
+
+
+class NanobotRecoveryRequest(BaseModel):
+    bounds: dict[str, Any]
+
+
+@app.get("/api/v1/spatial/swarm")
+def spatial_nanobot_swarm(authorization: str | None = Header(default=None)):
+    auth(authorization)
+    return NANOBOT_SWARM.snapshot()
+
+
+@app.post("/api/v1/spatial/meshes/{mesh_id}/swarm/construction")
+def spatial_nanobot_construction(mesh_id: str, req: NanobotConstructionRequest,
+                                 authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        return {"ok": True, "run": NANOBOT_SWARM.construct(
+            mesh_id, face_ids=req.face_ids, bot_count=req.bot_count,
+            bounds=req.bounds, task_id=req.task_id,
+        )}
+    except KeyError:
+        raise HTTPException(404, "Mesh not found")
+    except ValueError as exc:
+        code = 409 if "conflict" in str(exc).lower() else 400
+        raise HTTPException(code, str(exc))
+
+
+@app.post("/api/v1/spatial/swarm/runs/{run_id}/recover")
+def spatial_nanobot_recover(run_id: str, req: NanobotRecoveryRequest,
+                            authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        return {"ok": True, "run": NANOBOT_SWARM.recover(run_id, bounds=req.bounds)}
+    except KeyError:
+        raise HTTPException(404, "Swarm run not found")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+
+
+@app.post("/api/v1/spatial/meshes")
+def spatial_import_mesh(req: MeshImportRequest, authorization: str | None = Header(default=None)):
+    """Import actual indexed triangle geometry for BOT-001 to inspect and edit."""
+    auth(authorization)
+    try:
+        return {"ok": True, "mesh": BOT001.import_mesh(req.name, req.vertices, req.faces)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/v1/spatial/meshes/obj")
+def spatial_import_obj(req: ObjMeshImportRequest, authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        return {"ok": True, "mesh": BOT001.import_obj(req.name, req.obj)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/v1/spatial/meshes/{mesh_id}")
+def spatial_get_mesh(mesh_id: str, authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        return {"ok": True, "mesh": BOT001.get_mesh(mesh_id)}
+    except KeyError:
+        raise HTTPException(404, "Mesh not found")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/v1/spatial/meshes/{mesh_id}/export.obj")
+def spatial_export_bot_mesh_obj(mesh_id: str, authorization: str | None = Header(default=None)):
+    auth(authorization)
+    from fastapi.responses import Response
+    try:
+        source, report = BOT001.export_obj(mesh_id)
+    except KeyError:
+        raise HTTPException(404, "Mesh not found")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return Response(content=source, media_type="model/obj", headers={
+        "Content-Disposition": f'attachment; filename="bot001_{mesh_id}.obj"',
+        "X-Jarvis-Mesh-Revision": str(report["revision"]),
+        "X-Jarvis-Mesh-SHA256": report["sha256"],
+    })
+
+
+@app.get("/api/v1/spatial/meshes/{mesh_id}/inspect")
+def spatial_inspect_mesh(mesh_id: str, authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        mesh = BOT001.get_mesh(mesh_id)
+    except KeyError:
+        raise HTTPException(404, "Mesh not found")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True, "bot_id": "BOT-001", "mesh_id": mesh_id,
+            "revision": mesh["revision"], "inspection": mesh["inspection"],
+            "bot_state": mesh["bot_state"]}
+
+
+@app.post("/api/v1/spatial/meshes/{mesh_id}/bot-001/split-face")
+def spatial_bot001_split_face(mesh_id: str, req: Bot001SplitFaceRequest,
+                              authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        result = BOT001.execute_split_face(
+            mesh_id, face_index=req.face_index, expected_revision=req.expected_revision,
+            position=req.position, rotation=req.rotation, bounds=req.bounds, bot_id=req.bot_id,
+        )
+    except KeyError:
+        raise HTTPException(404, "Mesh not found")
+    except ValueError as exc:
+        code = 409 if str(exc).startswith("Revision conflict:") else 400
+        raise HTTPException(code, str(exc))
+    return {"ok": True, "bot_id": "BOT-001", **result}
+
+
+@app.post("/api/v1/spatial/meshes/{mesh_id}/bot-001/rollback")
+def spatial_bot001_rollback(mesh_id: str, req: Bot001RollbackRequest,
+                            authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        result = BOT001.rollback_latest(mesh_id, expected_revision=req.expected_revision)
+    except KeyError:
+        raise HTTPException(404, "Mesh not found")
+    except ValueError as exc:
+        code = 409 if str(exc).startswith("Revision conflict:") else 400
+        raise HTTPException(code, str(exc))
+    return {"ok": True, "bot_id": "BOT-001", **result}
 
 @app.get("/api/v1/spatial/scene")
 def spatial_scene(authorization: str | None = Header(default=None)):

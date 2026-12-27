@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -30,6 +31,9 @@ import io.github.sceneview.SceneView
 import io.github.sceneview.rememberModelInstance
 import android.os.Handler
 import android.os.Looper
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import kotlin.concurrent.thread
 import kotlin.math.cos
 import kotlin.math.sin
@@ -42,6 +46,9 @@ private data class ForgePart(
     val sx: Float, val sy: Float, val sz: Float,
     val region: String
 )
+
+private data class ForgeBotMesh(val id: String, val name: String, val revision: Int,
+                                val faces: Int, val latestOperation: String, val canRollback: Boolean)
 
 private class ForgeFaceBuffer {
     val coordinates = FloatArray(8)
@@ -67,6 +74,7 @@ private val FORGE_CUBE_FACES = listOf(
 
 @Composable
 fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((String, String?) -> Unit) -> Unit) {
+    val context = LocalContext.current
     val requestScope = remember { WorkerRequestScope() }
     DisposableEffect(requestScope) { onDispose { requestScope.cancel() } }
     var goal by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Construct a Rem-inspired humanoid blockout") }
@@ -75,15 +83,168 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
     var selectedObjectId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var exportedGlbPath by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var events by remember { mutableStateOf(listOf<String>()) }
+    var botStatus by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("BOT-001 status not checked") }
+    var swarmStatus by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Swarm status not checked") }
+    var botMeshes by remember { mutableStateOf(listOf<ForgeBotMesh>()) }
+    var selectedBotMeshId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingObjExport by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var yaw by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(-0.55f) }
     var pitch by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(0.12f) }
     var zoom by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(1f) }
 
+    val objPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !busy) {
+            busy = true
+            thread {
+                val imported = runCatching {
+                    val objText = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: error("Could not read the selected OBJ")
+                    require(objText.toByteArray(Charsets.UTF_8).size <= 8 * 1024 * 1024) { "OBJ exceeds 8 MiB" }
+                    val name = uri.lastPathSegment?.substringAfterLast('/')?.removeSuffix(".obj")?.take(96).orEmpty().ifBlank { "Imported OBJ" }
+                    val body = JSONObject().put("name", name).put("obj", objText)
+                    agentHttp(workerUrl, "/api/v1/spatial/meshes/obj", workerToken, "POST", body, requestScope = requestScope)
+                }
+                requestScope.postMain {
+                    imported.onSuccess { json ->
+                        val mesh = json.optJSONObject("mesh")
+                        selectedBotMeshId = mesh?.optString("mesh_id")
+                        status = "OBJ imported • ${mesh?.optJSONObject("inspection")?.optInt("face_count", 0)} triangles • BOT-001 ready"
+                    }.onFailure { status = "OBJ import failed: ${it.message}" }
+                    busy = false
+                    refresh()
+                }
+            }
+        }
+    }
+
+    val objSavePicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("model/obj")) { uri ->
+        val source = pendingObjExport
+        pendingObjExport = null
+        if (uri != null && source != null) {
+            thread {
+                val saved = runCatching {
+                    context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(source) }
+                        ?: error("Could not write the selected document")
+                }
+                requestScope.postMain {
+                    status = saved.fold({ "Edited BOT-001 mesh saved as OBJ" }, { "OBJ save failed: ${it.message}" })
+                }
+            }
+        }
+    }
+
+    fun splitSelectedBotMesh() {
+        val meshId = selectedBotMeshId ?: return
+        if (busy) return
+        val mesh = botMeshes.firstOrNull { it.id == meshId } ?: return
+        busy = true
+        thread {
+            val result = runCatching {
+                val full = agentHttp(workerUrl, "/api/v1/spatial/meshes/$meshId", workerToken, "GET", requestScope = requestScope)
+                    .optJSONObject("mesh") ?: error("Mesh data is missing")
+                val vertices = full.optJSONObject("geometry")?.optJSONArray("vertices") ?: error("Mesh vertices are missing")
+                val mins = DoubleArray(3) { axis -> (0 until vertices.length()).minOf { vertices.getJSONArray(it).getDouble(axis) } - 0.001 }
+                val maxs = DoubleArray(3) { axis -> (0 until vertices.length()).maxOf { vertices.getJSONArray(it).getDouble(axis) } + 0.001 }
+                val bounds = JSONObject().put("min", JSONArray().put(mins[0]).put(mins[1]).put(mins[2]))
+                    .put("max", JSONArray().put(maxs[0]).put(maxs[1]).put(maxs[2]))
+                val body = JSONObject().put("face_index", 0).put("expected_revision", mesh.revision)
+                    .put("position", JSONArray().put(0).put(0).put(0))
+                    .put("rotation", JSONArray().put(0).put(0).put(0)).put("bounds", bounds)
+                agentHttp(workerUrl, "/api/v1/spatial/meshes/$meshId/bot-001/split-face", workerToken, "POST", body, requestScope = requestScope)
+            }
+            requestScope.postMain {
+                result.onSuccess { status = "BOT-001 split face 0 • revision ${it.optInt("revision")}" }
+                    .onFailure { status = "BOT-001 edit failed: ${it.message}" }
+                busy = false
+                refresh()
+            }
+        }
+    }
+
+    fun exportSelectedBotMesh() {
+        val meshId = selectedBotMeshId ?: return
+        if (busy) return
+        busy = true
+        thread {
+            val fetched = runCatching {
+                val base = workerUrl.trim().trimEnd('/')
+                val connection = URL("$base/api/v1/spatial/meshes/$meshId/export.obj").openConnection() as java.net.HttpURLConnection
+                connection.connectTimeout = 8000
+                connection.readTimeout = 30000
+                try {
+                    if (workerToken.isNotBlank()) connection.setRequestProperty("Authorization", "Bearer $workerToken")
+                    val code = connection.responseCode
+                    if (code !in 200..299) error("HTTP $code")
+                    connection.inputStream.bufferedReader().use { it.readText() }
+                } finally { connection.disconnect() }
+            }
+            requestScope.postMain {
+                fetched.onSuccess { source ->
+                    pendingObjExport = source
+                    objSavePicker.launch("bot001_mesh.obj")
+                }.onFailure { status = "OBJ export failed: ${it.message}" }
+                busy = false
+            }
+        }
+    }
+
+    fun rollbackSelectedBotMesh() {
+        val mesh = botMeshes.firstOrNull { it.id == selectedBotMeshId } ?: return
+        if (busy || !mesh.canRollback) return
+        busy = true
+        thread {
+            val result = runCatching {
+                agentHttp(workerUrl, "/api/v1/spatial/meshes/${mesh.id}", workerToken, "GET", requestScope = requestScope)
+                agentHttp(workerUrl, "/api/v1/spatial/meshes/${mesh.id}/bot-001/rollback", workerToken, "POST",
+                    JSONObject().put("expected_revision", mesh.revision), requestScope = requestScope)
+            }
+            requestScope.postMain {
+                result.onSuccess { status = "BOT-001 rollback committed • revision ${it.optInt("revision")}" }
+                    .onFailure { status = "BOT-001 rollback failed: ${it.message}" }
+                busy = false
+                refresh()
+            }
+        }
+    }
+
+    fun runTenBotsOnSelectedMesh() {
+        val meshId = selectedBotMeshId ?: return
+        if (busy) return
+        busy = true
+        thread {
+            val result = runCatching {
+                val mesh = agentHttp(workerUrl, "/api/v1/spatial/meshes/$meshId", workerToken, "GET", requestScope = requestScope)
+                    .optJSONObject("mesh") ?: error("Mesh data is missing")
+                val geometry = mesh.optJSONObject("geometry") ?: error("Mesh geometry is missing")
+                val vertices = geometry.optJSONArray("vertices") ?: error("Mesh vertices are missing")
+                val faceIds = geometry.optJSONArray("face_ids") ?: error("Stable face IDs are missing")
+                require(faceIds.length() >= 10) { "Import a mesh with at least 10 faces" }
+                val mins = DoubleArray(3) { axis -> (0 until vertices.length()).minOf { vertices.getJSONArray(it).getDouble(axis) } - 0.001 }
+                val maxs = DoubleArray(3) { axis -> (0 until vertices.length()).maxOf { vertices.getJSONArray(it).getDouble(axis) } + 0.001 }
+                val ids = JSONArray().apply { for (i in 0 until 10) put(faceIds.getString(i)) }
+                val bounds = JSONObject().put("min", JSONArray().put(mins[0]).put(mins[1]).put(mins[2]))
+                    .put("max", JSONArray().put(maxs[0]).put(maxs[1]).put(maxs[2]))
+                val body = JSONObject().put("face_ids", ids).put("bot_count", 10).put("bounds", bounds)
+                agentHttp(workerUrl, "/api/v1/spatial/meshes/$meshId/swarm/construction", workerToken, "POST", body, requestScope = requestScope)
+            }
+            requestScope.postMain {
+                result.onSuccess { response ->
+                    val run = response.optJSONObject("run")
+                    status = "Ten-bot mesh run ${run?.optString("status")} • ${run?.optJSONArray("tasks")?.length() ?: 0} assigned operations"
+                }.onFailure { status = "Ten-bot construction failed: ${it.message}" }
+                busy = false
+                refresh()
+            }
+        }
+    }
+
     fun refresh() {
         busy = true
         thread {
             val r = runCatching { agentHttp(workerUrl, "/api/v1/spatial/scene", workerToken, "GET", requestScope = requestScope) }
+            val botResult = runCatching { agentHttp(workerUrl, "/api/v1/spatial/bot-001", workerToken, "GET", requestScope = requestScope) }
+            val swarmResult = runCatching { agentHttp(workerUrl, "/api/v1/spatial/swarm", workerToken, "GET", requestScope = requestScope) }
             requestScope.postMain {
                 r.onSuccess { j ->
                     val scene = j.optJSONObject("scene")
@@ -115,6 +276,23 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
                         "Local scene loaded • ${objects.size} editable components"
                     }
                 }.onFailure { status = "Worker unavailable: ${it.message}" }
+                botResult.onSuccess { json ->
+                    val rows = json.optJSONArray("meshes")
+                    botMeshes = (0 until (rows?.length() ?: 0)).mapNotNull { i ->
+                        val row = rows?.optJSONObject(i) ?: return@mapNotNull null
+                        val inspection = row.optJSONObject("inspection")
+                        val operation = row.optJSONObject("latest_operation")
+                        val operationLabel = if (operation == null) "no edits yet" else
+                            "${operation.optString("type", "edit")} • revision ${operation.optInt("result_revision", 0)}"
+                        ForgeBotMesh(row.optString("mesh_id"), row.optString("name"),
+                            row.optInt("revision", 0), inspection?.optInt("face_count", 0) ?: 0,
+                            operationLabel, row.optBoolean("can_rollback", false))
+                    }
+                    botStatus = "${json.optString("bot_id", "BOT-001")} • ${json.optString("status", "unknown")} • ${json.optInt("mesh_count", 0)} persisted meshes"
+                }.onFailure { botStatus = "BOT-001 status unavailable: ${it.message}" }
+                swarmResult.onSuccess { json ->
+                    swarmStatus = "${json.optInt("logical_bot_count")} registered • ${json.optInt("active_workers")}/${json.optInt("max_active_workers")} active • ${json.optInt("queued_tasks")} queued • ${json.optInt("completed_tasks")} complete • ${json.optInt("failed_tasks")} failed"
+                }.onFailure { swarmStatus = "Swarm status unavailable: ${it.message}" }
                 busy = false
             }
         }
@@ -231,6 +409,39 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
         }
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF14283B))) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("BOT-001 MESH", color = Color(0xFF55D6FF), fontWeight = FontWeight.Bold)
+                OutlinedButton(onClick = { objPicker.launch(arrayOf("*/*")) },
+                    enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.UploadFile, null); Spacer(Modifier.width(7.dp)); Text("Import OBJ for BOT-001")
+                }
+                OutlinedButton(onClick = { splitSelectedBotMesh() }, enabled = !busy && selectedBotMeshId != null,
+                    modifier = Modifier.fillMaxWidth()) { Text("Split first face of selected mesh") }
+                OutlinedButton(onClick = { exportSelectedBotMesh() }, enabled = !busy && selectedBotMeshId != null,
+                    modifier = Modifier.fillMaxWidth()) { Text("Save selected mesh as OBJ") }
+                OutlinedButton(onClick = { rollbackSelectedBotMesh() },
+                    enabled = !busy && (botMeshes.firstOrNull { it.id == selectedBotMeshId }?.canRollback == true),
+                    modifier = Modifier.fillMaxWidth()) { Text("Rollback latest BOT-001 edit") }
+                OutlinedButton(onClick = { runTenBotsOnSelectedMesh() },
+                    enabled = !busy && (botMeshes.firstOrNull { it.id == selectedBotMeshId }?.faces ?: 0) >= 10,
+                    modifier = Modifier.fillMaxWidth()) { Text("Run ten bots on selected mesh") }
+                Text(swarmStatus, color = Color(0xFFB7C6D8), fontSize = 11.sp)
+                if (botMeshes.isNotEmpty()) {
+                    var expanded by remember { mutableStateOf(false) }
+                    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
+                        OutlinedTextField(value = botMeshes.firstOrNull { it.id == selectedBotMeshId }?.name ?: "Select imported mesh",
+                            onValueChange = {}, readOnly = true, label = { Text("Imported mesh") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
+                            modifier = Modifier.menuAnchor().fillMaxWidth())
+                        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                            botMeshes.forEach { mesh ->
+                                DropdownMenuItem(text = { Text("${mesh.name} • r${mesh.revision}") }, onClick = {
+                                    selectedBotMeshId = mesh.id
+                                    expanded = false
+                                })
+                            }
+                        }
+                    }
+                }
                 Text("BOSS ORDER", color = Color(0xFF55D6FF), fontWeight = FontWeight.Bold)
                 OutlinedTextField(value = goal, onValueChange = { goal = it.take(2000) }, modifier = Modifier.fillMaxWidth(), label = { Text("Construction objective") }, maxLines = 4)
                 Button(onClick = { build() }, enabled = !busy && goal.length >= 3, modifier = Modifier.fillMaxWidth()) {
@@ -282,6 +493,16 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
         }
         Text("SCENE COMPONENTS • ${objects.size} • TAP TO SELECT", color = Color(0xFF55D6FF), fontWeight = FontWeight.Bold)
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            item {
+                Text("GEOMETRY NANOBOT • BOT-001", color = Color(0xFF55D6FF), fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 6.dp))
+                Text(botStatus, color = Color(0xFFB7C6D8), fontSize = 11.sp)
+            }
+            items(botMeshes.take(8), key = { "bot-${it.id}" }) { mesh ->
+                Text("◈  ${mesh.name} • rev ${mesh.revision} • ${mesh.faces} faces • ${mesh.latestOperation}",
+                    color = Color(0xFFD5E9F5), fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
+            }
             items(objects, key = { it.id }) { part ->
                 Text("▣  ${part.name}  ·  ${part.type}",
                     color = if (part.id == selectedObjectId) Color(0xFF55D6FF) else Color.White,
