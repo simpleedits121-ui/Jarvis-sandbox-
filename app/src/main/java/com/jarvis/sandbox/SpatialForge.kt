@@ -512,7 +512,7 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
                     enabled = !busy && (botMeshes.firstOrNull { it.id == selectedBotMeshId }?.faces ?: 0) >= 10,
                     modifier = Modifier.fillMaxWidth()) { Text("Start 10-bot construction") }
                 Text(swarmConnection,
-                    color = if (swarmSnapshot == null) Color(0xFFFFB36B) else Color(0xFF73E2AE),
+                    color = if (swarmConnection == "Worker connected") Color(0xFF73E2AE) else Color(0xFFFFB36B),
                     fontSize = 11.sp)
                 Text("${swarmSnapshot?.optInt("logical_bot_count", 0) ?: 0} registered • " +
                     "${swarmSnapshot?.optInt("active_workers", 0) ?: 0}/${swarmSnapshot?.optInt("max_active_workers", 0) ?: 0} active workers • " +
