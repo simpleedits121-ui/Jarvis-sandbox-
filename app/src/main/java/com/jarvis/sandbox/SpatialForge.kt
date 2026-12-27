@@ -37,6 +37,8 @@ import androidx.compose.ui.platform.LocalContext
 import kotlin.concurrent.thread
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 private data class ForgePart(
     val id: String,
@@ -85,6 +87,10 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
     var events by remember { mutableStateOf(listOf<String>()) }
     var botStatus by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("BOT-001 status not checked") }
     var swarmStatus by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Swarm status not checked") }
+    var swarmConnection by remember { mutableStateOf("Connecting to worker…") }
+    var swarmSnapshot by remember { mutableStateOf<JSONObject?>(null) }
+    var selectedMeshRevision by remember { mutableIntStateOf(0) }
+    val swarmPollInFlight = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     var botMeshes by remember { mutableStateOf(listOf<ForgeBotMesh>()) }
     var selectedBotMeshId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var pendingObjExport by remember { mutableStateOf<String?>(null) }
@@ -92,6 +98,36 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
     var yaw by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(-0.55f) }
     var pitch by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(0.12f) }
     var zoom by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(1f) }
+
+    LaunchedEffect(workerUrl, workerToken, selectedBotMeshId) {
+        while (isActive) {
+            if (swarmPollInFlight.compareAndSet(false, true)) {
+                val meshId = selectedBotMeshId
+                thread(name = "jarvis-swarm-status") {
+                    val snapshot = runCatching {
+                        agentHttp(workerUrl, "/api/v1/spatial/swarm", workerToken, "GET",
+                            requestScope = requestScope, readTimeoutMs = 8_000)
+                    }
+                    val mesh = meshId?.let { id -> runCatching {
+                        agentHttp(workerUrl, "/api/v1/spatial/meshes/$id", workerToken, "GET",
+                            requestScope = requestScope, readTimeoutMs = 8_000).optJSONObject("mesh")
+                            ?: error("Mesh data is missing")
+                    } }
+                    requestScope.postMain {
+                        snapshot.onSuccess {
+                            swarmSnapshot = it
+                            swarmConnection = "Worker connected"
+                        }.onFailure {
+                            swarmConnection = "Worker unavailable: ${it.message ?: "connection failed"}"
+                        }
+                        mesh?.onSuccess { selectedMeshRevision = it.optInt("revision", selectedMeshRevision) }
+                        swarmPollInFlight.set(false)
+                    }
+                }
+            }
+            delay(2_500)
+        }
+    }
 
     val objPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && !busy) {
@@ -226,13 +262,51 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
                 val bounds = JSONObject().put("min", JSONArray().put(mins[0]).put(mins[1]).put(mins[2]))
                     .put("max", JSONArray().put(maxs[0]).put(maxs[1]).put(maxs[2]))
                 val body = JSONObject().put("face_ids", ids).put("bot_count", 10).put("bounds", bounds)
-                agentHttp(workerUrl, "/api/v1/spatial/meshes/$meshId/swarm/construction", workerToken, "POST", body, requestScope = requestScope)
+                agentHttp(workerUrl, "/api/v1/spatial/meshes/$meshId/swarm/construction", workerToken,
+                    "POST", body, requestScope = requestScope, readTimeoutMs = 180_000)
             }
             requestScope.postMain {
                 result.onSuccess { response ->
                     val run = response.optJSONObject("run")
                     status = "Ten-bot mesh run ${run?.optString("status")} • ${run?.optJSONArray("tasks")?.length() ?: 0} assigned operations"
                 }.onFailure { status = "Ten-bot construction failed: ${it.message}" }
+                busy = false
+                refresh()
+            }
+        }
+    }
+
+    fun recoverLatestSwarmRun() {
+        val latest = swarmSnapshot?.optJSONObject("latest_run") ?: return
+        val runId = latest.optString("run_id").takeIf { it.isNotBlank() } ?: return
+        val meshId = latest.optString("mesh_id").takeIf { it.isNotBlank() } ?: return
+        if (busy) return
+        busy = true
+        thread {
+            val result = runCatching {
+                val mesh = agentHttp(workerUrl, "/api/v1/spatial/meshes/$meshId", workerToken,
+                    "GET", requestScope = requestScope).optJSONObject("mesh")
+                    ?: error("Mesh data is missing")
+                val vertices = mesh.optJSONObject("geometry")?.optJSONArray("vertices")
+                    ?: error("Mesh vertices are missing")
+                require(vertices.length() > 0) { "Mesh has no vertices to bound recovery" }
+                val mins = DoubleArray(3) { axis ->
+                    (0 until vertices.length()).minOf { vertices.getJSONArray(it).getDouble(axis) } - 0.001
+                }
+                val maxs = DoubleArray(3) { axis ->
+                    (0 until vertices.length()).maxOf { vertices.getJSONArray(it).getDouble(axis) } + 0.001
+                }
+                val bounds = JSONObject().put("min", JSONArray().put(mins[0]).put(mins[1]).put(mins[2]))
+                    .put("max", JSONArray().put(maxs[0]).put(maxs[1]).put(maxs[2]))
+                agentHttp(workerUrl, "/api/v1/spatial/swarm/runs/$runId/recover", workerToken,
+                    "POST", JSONObject().put("bounds", bounds), requestScope = requestScope,
+                    readTimeoutMs = 180_000)
+            }
+            requestScope.postMain {
+                result.onSuccess { response ->
+                    val run = response.optJSONObject("run")
+                    status = "Swarm recovery ${run?.optString("status", "submitted")} • ${run?.optJSONArray("tasks")?.length() ?: 0} reassigned tasks"
+                }.onFailure { status = "Swarm recovery failed: ${it.message}" }
                 busy = false
                 refresh()
             }
@@ -347,6 +421,18 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
         runSceneOperation(body, "Deleted selected component")
     }
 
+    val latestSwarmRun = swarmSnapshot?.optJSONObject("latest_run")
+    val swarmBots = swarmSnapshot?.optJSONArray("bots")
+    val swarmTasks = latestSwarmRun?.optJSONArray("tasks")
+    val completedSwarmTasks = (0 until (swarmTasks?.length() ?: 0)).count { index ->
+        swarmTasks?.optJSONObject(index)?.optString("status") == "completed"
+    }
+    val failedSwarmTasks = (0 until (swarmTasks?.length() ?: 0)).count { index ->
+        val taskStatus = swarmTasks?.optJSONObject(index)?.optString("status")
+        taskStatus == "failed" || taskStatus == "blocked"
+    }
+    val runInterrupted = latestSwarmRun?.optString("status") == "interrupted"
+
     fun build() {
         busy = true
         status = "Construction workers are building..."
@@ -423,8 +509,25 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
                     modifier = Modifier.fillMaxWidth()) { Text("Rollback latest BOT-001 edit") }
                 OutlinedButton(onClick = { runTenBotsOnSelectedMesh() },
                     enabled = !busy && (botMeshes.firstOrNull { it.id == selectedBotMeshId }?.faces ?: 0) >= 10,
-                    modifier = Modifier.fillMaxWidth()) { Text("Run ten bots on selected mesh") }
-                Text(swarmStatus, color = Color(0xFFB7C6D8), fontSize = 11.sp)
+                    modifier = Modifier.fillMaxWidth()) { Text("Start 10-bot construction") }
+                Text(swarmConnection,
+                    color = if (swarmSnapshot == null) Color(0xFFFFB36B) else Color(0xFF73E2AE),
+                    fontSize = 11.sp)
+                Text("${swarmSnapshot?.optInt("logical_bot_count", 0) ?: 0} registered • " +
+                    "${swarmSnapshot?.optInt("active_workers", 0) ?: 0}/${swarmSnapshot?.optInt("max_active_workers", 0) ?: 0} active workers • " +
+                    "${swarmSnapshot?.optInt("queued_tasks", 0) ?: 0} queued • " +
+                    "${swarmSnapshot?.optInt("completed_tasks", 0) ?: 0} complete • " +
+                    "${swarmSnapshot?.optInt("failed_tasks", 0) ?: 0} failed",
+                    color = Color(0xFFB7C6D8), fontSize = 11.sp)
+                Text("Selected mesh revision: r$selectedMeshRevision • latest run: ${latestSwarmRun?.optString("status") ?: "none"}",
+                    color = Color(0xFFB7C6D8), fontSize = 11.sp)
+                if (failedSwarmTasks > 0 || runInterrupted) {
+                    OutlinedButton(onClick = { recoverLatestSwarmRun() }, enabled = !busy,
+                        modifier = Modifier.fillMaxWidth()) {
+                        Text(if (runInterrupted) "Recover interrupted run" else "Retry failed swarm tasks")
+                    }
+                }
+                Text(swarmStatus, color = Color(0xFFB7C6D8), fontSize = 10.sp)
                 if (botMeshes.isNotEmpty()) {
                     var expanded by remember { mutableStateOf(false) }
                     ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
@@ -497,6 +600,37 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
                 Text("GEOMETRY NANOBOT • BOT-001", color = Color(0xFF55D6FF), fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(top = 6.dp))
                 Text(botStatus, color = Color(0xFFB7C6D8), fontSize = 11.sp)
+            }
+            if (swarmBots != null && swarmBots.length() > 0) {
+                item { Text("REGISTERED CONSTRUCTION BOTS", color = Color(0xFF55D6FF), fontWeight = FontWeight.Bold) }
+                items((0 until minOf(swarmBots.length(), 20)).mapNotNull { swarmBots.optJSONObject(it) },
+                    key = { "swarm-bot-${it.optString("bot_id")}" }) { bot ->
+                    Text("${bot.optString("bot_id")} • ${bot.optString("status", "unknown")}",
+                        color = if (bot.optString("status") == "active") Color(0xFF73E2AE) else Color(0xFFB7C6D8),
+                        fontSize = 11.sp, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
+                }
+            }
+            if (latestSwarmRun != null && swarmTasks != null) {
+                item {
+                    val total = swarmTasks.length()
+                    Text("LATEST RUN • ${latestSwarmRun.optString("run_id").take(8)} • " +
+                        "$completedSwarmTasks/$total tasks complete • $failedSwarmTasks failed or blocked",
+                        color = Color(0xFF55D6FF), fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    Text("Progress ${if (total == 0) 0 else completedSwarmTasks * 100 / total}% • " +
+                        "recovery runs ${latestSwarmRun.optJSONArray("recovery_run_ids")?.length() ?: 0}",
+                        color = Color(0xFFB7C6D8), fontSize = 11.sp)
+                }
+                items((0 until swarmTasks.length()).mapNotNull { swarmTasks.optJSONObject(it) },
+                    key = { "swarm-task-${it.optString("task_id")}" }) { task ->
+                    val taskStatus = task.optString("status", "unknown")
+                    val taskError = task.optString("error").takeIf { it.isNotBlank() }
+                    Text("${task.optString("bot_id")} → face ${task.optString("face_id").take(8)} " +
+                        "• ${task.optString("region_id")} • $taskStatus" +
+                        "${task.optInt("revision", 0).takeIf { it > 0 }?.let { " • mesh r$it" } ?: ""}" +
+                        "${taskError?.let { " • $it" } ?: ""}",
+                        color = if (taskStatus == "failed" || taskStatus == "blocked") Color(0xFFFF9999) else Color(0xFFB7C6D8),
+                        fontSize = 10.sp, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
+                }
             }
             items(botMeshes.take(8), key = { "bot-${it.id}" }) { mesh ->
                 Text("◈  ${mesh.name} • rev ${mesh.revision} • ${mesh.faces} faces • ${mesh.latestOperation}",
