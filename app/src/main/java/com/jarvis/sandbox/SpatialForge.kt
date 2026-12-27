@@ -74,6 +74,7 @@ private val FORGE_CUBE_FACES = listOf(
     listOf(1,5,6,2), listOf(2,6,7,3), listOf(4,0,3,7)
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((String, String?) -> Unit) -> Unit) {
     val context = LocalContext.current
@@ -126,6 +127,65 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
                 }
             }
             delay(2_500)
+        }
+    }
+
+    fun refresh() {
+        busy = true
+        thread {
+            val r = runCatching { agentHttp(workerUrl, "/api/v1/spatial/scene", workerToken, "GET", requestScope = requestScope) }
+            val botResult = runCatching { agentHttp(workerUrl, "/api/v1/spatial/bot-001", workerToken, "GET", requestScope = requestScope) }
+            val swarmResult = runCatching { agentHttp(workerUrl, "/api/v1/spatial/swarm", workerToken, "GET", requestScope = requestScope) }
+            requestScope.postMain {
+                r.onSuccess { j ->
+                    val scene = j.optJSONObject("scene")
+                    val arr = scene?.optJSONArray("objects")
+                    objects = (0 until minOf(arr?.length() ?: 0, 512)).mapNotNull { i ->
+                        val o = arr?.optJSONObject(i) ?: return@mapNotNull null
+                        val tr = o.optJSONObject("transform")
+                        val pos = tr?.optJSONArray("position")
+                        val scale = o.optJSONArray("scale")
+                        ForgePart(
+                            id = o.optString("id"), name = o.optString("name"), type = o.optString("type", "cube"),
+                            x = (pos?.optDouble(0) ?: 0.0).toFloat(),
+                            y = (pos?.optDouble(1) ?: 0.0).toFloat(),
+                            z = (pos?.optDouble(2) ?: 0.0).toFloat(),
+                            sx = (scale?.optDouble(0) ?: 0.3).toFloat().coerceAtLeast(0.02f),
+                            sy = (scale?.optDouble(1) ?: 0.3).toFloat().coerceAtLeast(0.02f),
+                            sz = (scale?.optDouble(2) ?: 0.3).toFloat().coerceAtLeast(0.02f),
+                            region = o.optString("region", "general")
+                        )
+                    }
+                    val ev = j.optJSONArray("recent_events")
+                    events = (0 until (ev?.length() ?: 0)).mapNotNull { i ->
+                        ev?.optJSONObject(i)?.let { "${it.optString("worker")}: ${it.optString("detail")}" }
+                    }.takeLast(12).reversed()
+                    val totalObjects = arr?.length() ?: 0
+                    status = if (totalObjects > objects.size) {
+                        "Local scene loaded • showing latest ${objects.size} of $totalObjects components"
+                    } else {
+                        "Local scene loaded • ${objects.size} editable components"
+                    }
+                }.onFailure { status = "Worker unavailable: ${it.message}" }
+                botResult.onSuccess { json ->
+                    val rows = json.optJSONArray("meshes")
+                    botMeshes = (0 until (rows?.length() ?: 0)).mapNotNull { i ->
+                        val row = rows?.optJSONObject(i) ?: return@mapNotNull null
+                        val inspection = row.optJSONObject("inspection")
+                        val operation = row.optJSONObject("latest_operation")
+                        val operationLabel = if (operation == null) "no edits yet" else
+                            "${operation.optString("type", "edit")} • revision ${operation.optInt("result_revision", 0)}"
+                        ForgeBotMesh(row.optString("mesh_id"), row.optString("name"),
+                            row.optInt("revision", 0), inspection?.optInt("face_count", 0) ?: 0,
+                            operationLabel, row.optBoolean("can_rollback", false))
+                    }
+                    botStatus = "${json.optString("bot_id", "BOT-001")} • ${json.optString("status", "unknown")} • ${json.optInt("mesh_count", 0)} persisted meshes"
+                }.onFailure { botStatus = "BOT-001 status unavailable: ${it.message}" }
+                swarmResult.onSuccess { json ->
+                    swarmStatus = "${json.optInt("logical_bot_count")} registered • ${json.optInt("active_workers")}/${json.optInt("max_active_workers")} active • ${json.optInt("queued_tasks")} queued • ${json.optInt("completed_tasks")} complete • ${json.optInt("failed_tasks")} failed"
+                }.onFailure { swarmStatus = "Swarm status unavailable: ${it.message}" }
+                busy = false
+            }
         }
     }
 
@@ -309,65 +369,6 @@ fun SpatialForgeScreen(workerUrl: String, workerToken: String, onExportGlb: ((St
                 }.onFailure { status = "Swarm recovery failed: ${it.message}" }
                 busy = false
                 refresh()
-            }
-        }
-    }
-
-    fun refresh() {
-        busy = true
-        thread {
-            val r = runCatching { agentHttp(workerUrl, "/api/v1/spatial/scene", workerToken, "GET", requestScope = requestScope) }
-            val botResult = runCatching { agentHttp(workerUrl, "/api/v1/spatial/bot-001", workerToken, "GET", requestScope = requestScope) }
-            val swarmResult = runCatching { agentHttp(workerUrl, "/api/v1/spatial/swarm", workerToken, "GET", requestScope = requestScope) }
-            requestScope.postMain {
-                r.onSuccess { j ->
-                    val scene = j.optJSONObject("scene")
-                    val arr = scene?.optJSONArray("objects")
-                    objects = (0 until minOf(arr?.length() ?: 0, 512)).mapNotNull { i ->
-                        val o = arr?.optJSONObject(i) ?: return@mapNotNull null
-                        val tr = o.optJSONObject("transform")
-                        val pos = tr?.optJSONArray("position")
-                        val scale = o.optJSONArray("scale")
-                        ForgePart(
-                            id = o.optString("id"), name = o.optString("name"), type = o.optString("type", "cube"),
-                            x = (pos?.optDouble(0) ?: 0.0).toFloat(),
-                            y = (pos?.optDouble(1) ?: 0.0).toFloat(),
-                            z = (pos?.optDouble(2) ?: 0.0).toFloat(),
-                            sx = (scale?.optDouble(0) ?: 0.3).toFloat().coerceAtLeast(0.02f),
-                            sy = (scale?.optDouble(1) ?: 0.3).toFloat().coerceAtLeast(0.02f),
-                            sz = (scale?.optDouble(2) ?: 0.3).toFloat().coerceAtLeast(0.02f),
-                            region = o.optString("region", "general")
-                        )
-                    }
-                    val ev = j.optJSONArray("recent_events")
-                    events = (0 until (ev?.length() ?: 0)).mapNotNull { i ->
-                        ev?.optJSONObject(i)?.let { "${it.optString("worker")}: ${it.optString("detail")}" }
-                    }.takeLast(12).reversed()
-                    val totalObjects = arr?.length() ?: 0
-                    status = if (totalObjects > objects.size) {
-                        "Local scene loaded • showing latest ${objects.size} of $totalObjects components"
-                    } else {
-                        "Local scene loaded • ${objects.size} editable components"
-                    }
-                }.onFailure { status = "Worker unavailable: ${it.message}" }
-                botResult.onSuccess { json ->
-                    val rows = json.optJSONArray("meshes")
-                    botMeshes = (0 until (rows?.length() ?: 0)).mapNotNull { i ->
-                        val row = rows?.optJSONObject(i) ?: return@mapNotNull null
-                        val inspection = row.optJSONObject("inspection")
-                        val operation = row.optJSONObject("latest_operation")
-                        val operationLabel = if (operation == null) "no edits yet" else
-                            "${operation.optString("type", "edit")} • revision ${operation.optInt("result_revision", 0)}"
-                        ForgeBotMesh(row.optString("mesh_id"), row.optString("name"),
-                            row.optInt("revision", 0), inspection?.optInt("face_count", 0) ?: 0,
-                            operationLabel, row.optBoolean("can_rollback", false))
-                    }
-                    botStatus = "${json.optString("bot_id", "BOT-001")} • ${json.optString("status", "unknown")} • ${json.optInt("mesh_count", 0)} persisted meshes"
-                }.onFailure { botStatus = "BOT-001 status unavailable: ${it.message}" }
-                swarmResult.onSuccess { json ->
-                    swarmStatus = "${json.optInt("logical_bot_count")} registered • ${json.optInt("active_workers")}/${json.optInt("max_active_workers")} active • ${json.optInt("queued_tasks")} queued • ${json.optInt("completed_tasks")} complete • ${json.optInt("failed_tasks")} failed"
-                }.onFailure { swarmStatus = "Swarm status unavailable: ${it.message}" }
-                busy = false
             }
         }
     }
