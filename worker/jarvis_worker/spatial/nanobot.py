@@ -266,7 +266,7 @@ class GeometryNanobotRuntime:
             original = self._read(mesh_id)
             if expected_revision is not None and original["revision"] != expected_revision:
                 raise ValueError(f"Revision conflict: expected {expected_revision}, current revision is {original['revision']}")
-            expected_revision = original["revision"]
+            snapshot_revision = original["revision"]
             if face_id is not None:
                 try:
                     face_index = original["face_ids"].index(face_id)
@@ -274,45 +274,62 @@ class GeometryNanobotRuntime:
                     raise ValueError("Target face ID no longer exists")
             if face_index >= len(original["faces"]):
                 raise ValueError("face_index is outside the mesh")
-            if inspect_mesh(original)["degenerate_face_indices"]:
-                raise ValueError("Cannot edit a mesh with degenerate faces")
-            staged = copy.deepcopy(original)
-            target = staged["faces"][face_index]
-            original_face_id = staged["face_ids"][face_index]
-            triangle = [staged["vertices"][index] for index in target]
-            world_points = [_local_to_world(vertex, position, rotation) for vertex in triangle]
-            center_world = [sum(point[axis] for point in world_points) / 3 for axis in range(3)]
-            if any(not low[axis] <= point[axis] <= high[axis]
-                   for point in world_points + [center_world] for axis in range(3)):
-                raise ValueError("Target face lies outside BOT-001's leased work bounds")
-            centroid = [sum(vertex[axis] for vertex in triangle) / 3 for axis in range(3)]
-            before_hash = _mesh_hash(original)
+            target = list(original["faces"][face_index])
+            original_face_id = original["face_ids"][face_index]
+            triangle = [list(original["vertices"][index]) for index in target]
+
+        # Independent bot perception and operation preparation happen without
+        # holding the shared commit lock. Stable face identity is checked again
+        # before the transaction is atomically applied to the latest revision.
+        if inspect_mesh(original)["degenerate_face_indices"]:
+            raise ValueError("Cannot edit a mesh with degenerate faces")
+        world_points = [_local_to_world(vertex, position, rotation) for vertex in triangle]
+        center_world = [sum(point[axis] for point in world_points) / 3 for axis in range(3)]
+        if any(not low[axis] <= point[axis] <= high[axis]
+               for point in world_points + [center_world] for axis in range(3)):
+            raise ValueError("Target face lies outside BOT-001's leased work bounds")
+        centroid = [sum(vertex[axis] for vertex in triangle) / 3 for axis in range(3)]
+
+        with self._lock:
+            current = self._read(mesh_id)
+            if expected_revision is not None and current["revision"] != expected_revision:
+                raise ValueError(f"Revision conflict: expected {expected_revision}, current revision is {current['revision']}")
+            if face_id is None and current["revision"] != snapshot_revision:
+                raise ValueError("Revision conflict: mesh changed while the operation was prepared")
+            try:
+                commit_index = current["face_ids"].index(original_face_id)
+            except ValueError:
+                raise ValueError("Transaction conflict: target face was changed by another bot")
+            if current["faces"][commit_index] != target:
+                raise ValueError("Transaction conflict: target face geometry changed")
+            staged = copy.deepcopy(current)
+            revision = current["revision"]
+            before_hash = _mesh_hash(current)
             new_vertex = len(staged["vertices"])
             staged["vertices"].append(centroid)
             a, b, c = target
-            staged["faces"][face_index:face_index + 1] = [[a, b, new_vertex], [b, c, new_vertex], [c, a, new_vertex]]
+            children = [[a, b, new_vertex], [b, c, new_vertex], [c, a, new_vertex]]
+            staged["faces"][commit_index:commit_index + 1] = children
             child_face_ids = [str(uuid.uuid4()) for _ in range(3)]
-            staged["face_ids"][face_index:face_index + 1] = child_face_ids
+            staged["face_ids"][commit_index:commit_index + 1] = child_face_ids
             inspection = inspect_mesh(staged)
             if not inspection["valid_geometry"]:
                 raise ValueError("BOT-001 edit failed geometry validation")
+            now = time.time()
             operation = {"operation_id": str(uuid.uuid4()), "bot_id": bot_id, "type": "split_face",
-                         "face_index": face_index, "status": "committed", "base_revision": expected_revision,
-                         "result_revision": expected_revision + 1, "before_sha256": before_hash,
-                         "after_sha256": _mesh_hash(staged), "change": {"vertices_added": 1,
-                         "faces_replaced": 1, "faces_added": 3}, "validation": inspection,
-                         "world_pose": {"position": position, "rotation": rotation},
-                         "work_bounds": {"min": low, "max": high}, "time": time.time()}
-            operation["rollback_patch"] = {"original_face": list(target),
-                                            "original_face_id": original_face_id,
-                                            "child_faces": copy.deepcopy(staged["faces"][face_index:face_index + 3]),
-                                            "child_face_ids": child_face_ids,
+                         "face_index": commit_index, "source_face_id": original_face_id,
+                         "child_face_ids": child_face_ids, "status": "committed",
+                         "base_revision": revision, "result_revision": revision + 1,
+                         "before_sha256": before_hash, "after_sha256": _mesh_hash(staged),
+                         "change": {"vertices_added": 1, "faces_replaced": 1, "faces_added": 3},
+                         "validation": inspection, "world_pose": {"position": position, "rotation": rotation},
+                         "work_bounds": {"min": low, "max": high}, "time": now}
+            operation["rollback_patch"] = {"original_face": target, "original_face_id": original_face_id,
+                                            "child_faces": children, "child_face_ids": child_face_ids,
                                             "added_vertex": new_vertex}
-            operation["source_face_id"] = original_face_id
-            operation["child_face_ids"] = child_face_ids
             staged["rollback_checkpoint"] = {"operation_id": operation["operation_id"]}
-            staged["revision"] = expected_revision + 1
-            staged["updated_at"] = operation["time"]
+            staged["revision"] = revision + 1
+            staged["updated_at"] = now
             staged["bot_state"] = {"bot_id": bot_id, "position": position,
                                     "rotation": rotation, "work_bounds": {"min": low, "max": high}}
             staged["operations"] = (staged.get("operations", []) + [operation])[-100:]

@@ -13,7 +13,7 @@ Last updated: 2026-12-27
 
 ## Phase and implementation
 
-BOT-001 and a first bounded BOT-002/BOT-003 coordinator slice are implemented. OBJ/JSON meshes receive stable per-face IDs. Face-split operations persist inverse patches, allowing a bot transaction to roll back without restoring an obsolete whole-mesh snapshot. A local coordinator registers 1–100 logical bots, assigns distinct face IDs, persists task records, schedules at most four worker threads, applies actual split operations to one shared mesh, detects duplicate active face ownership, records failures, and can reassign failed tasks with corrected bounds. Commits are serialized and revisioned; true parallel mesh commits are not implemented.
+BOT-001 and a first bounded BOT-002/BOT-003 coordinator slice are implemented. OBJ/JSON meshes receive stable per-face IDs. Face-split operations persist inverse patches, allowing a bot transaction to roll back without restoring an obsolete whole-mesh snapshot. A local coordinator registers 1–100 logical bots, assigns distinct face IDs, persists task records, schedules at most four worker threads, applies actual split operations to one shared mesh, detects duplicate active face ownership, records failures, and can reassign failed tasks with corrected bounds. Bots prepare disjoint edits concurrently; stable-ID compare-and-swap commits are serialized and revisioned.
 
 Worker routes:
 
@@ -41,15 +41,26 @@ The worker accepts OBJ and JSON meshes. The Android screen provides OBJ file sel
 
 ## Verification checkpoint
 
-- `PYTHONPATH="$TMPDIR/jarvis-test-site:worker" pytest -q worker/tests/test_nanobot.py` — 17 passed.
-- `PYTHONPATH="$TMPDIR/jarvis-test-site:worker" pytest -q worker/tests` — 189 passed; deprecation warnings from the supplied FastAPI/Starlette overlay.
+- `PYTHONPATH="$TMPDIR/jarvis-test-site:worker" pytest -q worker/tests/test_nanobot.py` — 19 passed.
+- `PYTHONPATH="$TMPDIR/jarvis-test-site:worker" pytest -q worker/tests` — 191 passed; deprecation warnings from the supplied FastAPI/Starlette overlay.
 - `python -m compileall -q worker/jarvis_worker/spatial/nanobot.py worker/jarvis_worker/main.py worker/tests/test_nanobot.py` — passed after the snapshot/API additions.
 - `git diff --check` — passed after the implementation and documentation changes.
 - No Android build or device verification was performed.
 
+## Host swarm workload measurements
+
+Run against 100 independent triangle targets per generated mesh in this container. Each selected face was actually split and persisted. The coordinator recorded a four-worker peak and cap in every run; these are host results, not Moto G96 measurements.
+
+| Logical bots | Completed tasks | Peak workers | Elapsed seconds | Tasks/second | Process CPU seconds | Peak RSS KiB |
+|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 10 | 4 | 0.671 | 14.90 | 0.894 | 27164 |
+| 25 | 25 | 4 | 1.944 | 12.86 | 2.837 | 28428 |
+| 50 | 50 | 4 | 5.416 | 9.23 | 8.177 | 29120 |
+| 100 | 100 | 4 | 15.040 | 6.65 | 22.991 | 30888 |
+
 ## Next exact action
 
-Remaining milestone work: true parallel disjoint-region geometry commits, richer failure/recovery tests, dependency-aware planner tasks, and target-device 25/50/100-bot benchmarks. Build and exercise the Android debug app in CI/device. Host workload measurements are Python worker results; geometry commits are serialized.
+Remaining milestone work: robust worker interruption recovery, dependency-aware planner tasks, and target-device 25/50/100-bot benchmarks. Build and exercise the Android debug app in CI/device. Host workloads are Python worker measurements; commit serialization remains a throughput limit.
 
 ## Risks and open work
 

@@ -280,6 +280,68 @@ def test_ten_logical_bots_execute_real_operations_with_bounded_workers_and_resta
     assert state["max_active_workers"] == MAX_ACTIVE_WORKERS
 
 
+def test_two_bots_can_prepare_disjoint_face_edits_concurrently(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    runtime = GeometryNanobotRuntime(tmp_path)
+    mesh = runtime.import_mesh("Parallel faces", [
+        [0, 0, 0], [1, 0, 0], [0, 1, 0], [3, 0, 0], [4, 0, 0], [3, 1, 0],
+    ], [[0, 1, 2], [3, 4, 5]])
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(runtime.execute_split_face, mesh["mesh_id"], face_index=0,
+                    face_id=face_id, expected_revision=None, position=[0, 0, 0], rotation=[0, 0, 0],
+                    bounds={"min": [-1, -1, -1], "max": [5, 2, 2]}, bot_id=f"BOT-{index:03d}")
+                   for index, face_id in enumerate(mesh["geometry"]["face_ids"], 1)]
+        results = [future.result() for future in futures]
+    assert {result["revision"] for result in results} == {2, 3}
+    final = runtime.get_mesh(mesh["mesh_id"])
+    assert final["revision"] == 3
+    assert len(final["geometry"]["faces"]) == 6
+    assert {row["bot_id"] for row in final["operations"]} == {"BOT-001", "BOT-002"}
+
+
+def test_two_bots_targeting_same_stable_face_conflict_without_corruption(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    runtime = GeometryNanobotRuntime(tmp_path)
+    mesh = runtime.import_mesh("One face", TRIANGLE["vertices"], TRIANGLE["faces"])
+    face_id = mesh["geometry"]["face_ids"][0]
+    def split(bot_id):
+        try:
+            return runtime.execute_split_face(mesh["mesh_id"], face_index=0, face_id=face_id,
+                expected_revision=None, position=[0, 0, 0], rotation=[0, 0, 0], bounds=BOUNDS,
+                bot_id=bot_id)
+        except ValueError as exc:
+            return exc
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(split, ("BOT-001", "BOT-002")))
+    assert sum(isinstance(result, ValueError) for result in results) == 1
+    final = runtime.get_mesh(mesh["mesh_id"])
+    assert final["revision"] == 2
+    assert len(final["geometry"]["faces"]) == 3
+
+
+def test_two_bots_targeting_same_stable_face_conflict_without_corruption(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    runtime = GeometryNanobotRuntime(tmp_path)
+    mesh = runtime.import_mesh("One face", TRIANGLE["vertices"], TRIANGLE["faces"])
+    face_id = mesh["geometry"]["face_ids"][0]
+    def split(bot_id):
+        try:
+            return runtime.execute_split_face(mesh["mesh_id"], face_index=0, face_id=face_id,
+                expected_revision=None, position=[0, 0, 0], rotation=[0, 0, 0], bounds=BOUNDS,
+                bot_id=bot_id)
+        except ValueError as exc:
+            return exc
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(split, ("BOT-001", "BOT-002")))
+    assert sum(isinstance(result, ValueError) for result in results) == 1
+    final = runtime.get_mesh(mesh["mesh_id"])
+    assert final["revision"] == 2
+    assert len(final["geometry"]["faces"]) == 3
+
+
 def test_swarm_failure_is_task_scoped_and_does_not_remove_successful_bot_edit(tmp_path):
     from jarvis_worker.swarm.nanobots import NanobotCoordinator
 
