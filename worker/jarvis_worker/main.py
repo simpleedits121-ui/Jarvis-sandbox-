@@ -1488,11 +1488,21 @@ class Bot001RollbackRequest(BaseModel):
     expected_revision: int = Field(ge=2)
 
 
+class Bot001TransformRequest(BaseModel):
+    bot_id: str = Field(default="BOT-001", min_length=1, max_length=64)
+    expected_revision: int = Field(ge=1)
+    translation: list[Any]
+    rotation: list[Any] = Field(default_factory=lambda: [0, 0, 0])
+    bounds: dict[str, Any]
+    vertex_indices: list[int] | None = None
+
+
 class NanobotConstructionRequest(BaseModel):
     face_ids: bounded_list(str, 1, 500)
     bot_count: int = Field(ge=1, le=100)
     bounds: dict[str, Any]
     task_id: str | None = Field(default=None, max_length=128)
+    dependencies: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class NanobotRecoveryRequest(BaseModel):
@@ -1512,7 +1522,7 @@ def spatial_nanobot_construction(mesh_id: str, req: NanobotConstructionRequest,
     try:
         return {"ok": True, "run": NANOBOT_SWARM.construct(
             mesh_id, face_ids=req.face_ids, bot_count=req.bot_count,
-            bounds=req.bounds, task_id=req.task_id,
+            bounds=req.bounds, task_id=req.task_id, dependencies=req.dependencies,
         )}
     except KeyError:
         raise HTTPException(404, "Mesh not found")
@@ -1623,6 +1633,24 @@ def spatial_bot001_rollback(mesh_id: str, req: Bot001RollbackRequest,
         code = 409 if str(exc).startswith("Revision conflict:") else 400
         raise HTTPException(code, str(exc))
     return {"ok": True, "bot_id": "BOT-001", **result}
+
+
+@app.post("/api/v1/spatial/meshes/{mesh_id}/bot-001/transform")
+def spatial_bot001_transform(mesh_id: str, req: Bot001TransformRequest,
+                             authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        result = BOT001.transform_vertices(
+            mesh_id, expected_revision=req.expected_revision, translation=req.translation,
+            rotation=req.rotation, bounds=req.bounds, vertex_indices=req.vertex_indices,
+            bot_id=req.bot_id,
+        )
+    except KeyError:
+        raise HTTPException(404, "Mesh not found")
+    except ValueError as exc:
+        code = 409 if "conflict" in str(exc).lower() or "revision" in str(exc).lower() else 400
+        raise HTTPException(code, str(exc))
+    return {"ok": True, "bot_id": req.bot_id, **result}
 
 @app.get("/api/v1/spatial/scene")
 def spatial_scene(authorization: str | None = Header(default=None)):

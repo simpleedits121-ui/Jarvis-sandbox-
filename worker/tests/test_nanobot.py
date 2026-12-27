@@ -1,4 +1,5 @@
 from jarvis_worker.spatial.nanobot import GeometryNanobotRuntime
+import pytest
 
 
 TRIANGLE = {"vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]], "faces": [[0, 1, 2]]}
@@ -319,6 +320,130 @@ def test_two_bots_targeting_same_stable_face_conflict_without_corruption(tmp_pat
     final = runtime.get_mesh(mesh["mesh_id"])
     assert final["revision"] == 2
     assert len(final["geometry"]["faces"]) == 3
+
+
+def test_bot001_translates_selected_vertices_validates_and_rolls_back_only_that_operation(tmp_path):
+    runtime = GeometryNanobotRuntime(tmp_path)
+    mesh = runtime.import_mesh("Translate triangle", TRIANGLE["vertices"], TRIANGLE["faces"])
+    result = runtime.transform_vertices(mesh["mesh_id"], expected_revision=1,
+        translation=[2, 0, 0], rotation=[0, 0, 0], vertex_indices=[0, 1, 2],
+        bounds={"min": [1, -1, -1], "max": [4, 2, 2]}, bot_id="BOT-001")
+    moved = runtime.get_mesh(mesh["mesh_id"])
+    assert moved["geometry"]["vertices"] == [[2, 0, 0], [3, 0, 0], [2, 1, 0]]
+    assert moved["inspection"]["valid_geometry"] is True
+    rolled = runtime.rollback_operation(mesh["mesh_id"], operation_id=result["operation"]["operation_id"],
+                                        expected_revision=2)
+    assert rolled["revision"] == 3
+    assert runtime.get_mesh(mesh["mesh_id"])["geometry"]["vertices"] == TRIANGLE["vertices"]
+
+
+def test_transform_worker_route_changes_persisted_vertices(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from jarvis_worker import main
+
+    runtime = GeometryNanobotRuntime(tmp_path)
+    mesh = runtime.import_mesh("Route transform", TRIANGLE["vertices"], TRIANGLE["faces"])
+    monkeypatch.setattr(main, "BOT001", runtime)
+    response = TestClient(main.app).post(f"/api/v1/spatial/meshes/{mesh['mesh_id']}/bot-001/transform", json={
+        "expected_revision": 1, "translation": [1, 0, 0],
+        "bounds": {"min": [0, -1, -1], "max": [2, 2, 2]},
+    })
+    assert response.status_code == 200
+    assert response.json()["revision"] == 2
+    assert runtime.get_mesh(mesh["mesh_id"])["geometry"]["vertices"][0] == [1, 0, 0]
+
+
+def test_bot001_transform_rejects_bounds_and_degenerate_geometry_atomically(tmp_path):
+    runtime = GeometryNanobotRuntime(tmp_path)
+    mesh = runtime.import_mesh("Triangle", TRIANGLE["vertices"], TRIANGLE["faces"])
+    for kwargs, phrase in (
+        ({"translation": [5, 0, 0], "rotation": [0, 0, 0], "bounds": BOUNDS}, "outside"),
+        ({"translation": [0, 0, 0], "rotation": [0, 0, 180],
+          "bounds": {"min": [0, 0, -1], "max": [1, 1, 1]}}, "outside"),
+    ):
+        try:
+            runtime.transform_vertices(mesh["mesh_id"], expected_revision=1,
+                vertex_indices=[0, 1], **kwargs)
+        except ValueError as exc:
+            assert phrase in str(exc)
+        else:
+            raise AssertionError("invalid transform unexpectedly committed")
+    assert runtime.get_mesh(mesh["mesh_id"])["revision"] == 1
+
+
+def test_dependency_wave_blocks_downstream_task_then_recovery_reassigns_both(tmp_path):
+    from jarvis_worker.swarm.nanobots import NanobotCoordinator
+
+    geometry = GeometryNanobotRuntime(tmp_path)
+    mesh = geometry.import_mesh("Dependency mesh", [
+        [0, 0, 0], [1, 0, 0], [0, 1, 0], [5, 0, 0], [6, 0, 0], [5, 1, 0],
+    ], [[0, 1, 2], [3, 4, 5]])
+    face_a, face_b = mesh["geometry"]["face_ids"]
+    coordinator = NanobotCoordinator(tmp_path, geometry)
+    run = coordinator.construct(mesh["mesh_id"], face_ids=[face_b, face_a], bot_count=2,
+        bounds={"min": [-1, -1, -1], "max": [2, 2, 2]}, dependencies={face_a: [face_b]})
+    assert [task["status"] for task in run["tasks"]] == ["failed", "blocked"]
+    recovered = coordinator.recover(run["run_id"], bounds={"min": [-1, -1, -1], "max": [7, 2, 2]})
+    assert all(task["status"] == "completed" for task in recovered["tasks"])
+    assert recovered["dependencies"][face_a] == [face_b]
+    assert len(geometry.get_mesh(mesh["mesh_id"])["geometry"]["faces"]) == 6
+
+
+def test_coordinator_restart_requeues_and_recovers_interrupted_running_task(tmp_path):
+    from jarvis_worker.swarm.nanobots import NanobotCoordinator
+
+    geometry = GeometryNanobotRuntime(tmp_path)
+    mesh = geometry.import_mesh("Interrupted", TRIANGLE["vertices"], TRIANGLE["faces"])
+    coordinator = NanobotCoordinator(tmp_path, geometry)
+    face_id = mesh["geometry"]["face_ids"][0]
+    run_id = "a4fcf54d-838b-4a3e-b72c-daed81cc1099"
+    coordinator.state["bots"]["BOT-001"] = {"bot_id": "BOT-001", "status": "active"}
+    coordinator.state["runs"].append({"run_id": run_id, "task_id": run_id,
+        "mesh_id": mesh["mesh_id"], "bot_count": 1, "status": "running",
+        "tasks": [{"task_id": "task-1", "face_id": face_id, "bot_id": "BOT-001",
+                   "region_id": f"face/{face_id}", "status": "running", "attempts": 1}]})
+    coordinator._save()
+    restarted = NanobotCoordinator(tmp_path, GeometryNanobotRuntime(tmp_path))
+    task = restarted.state["runs"][0]["tasks"][0]
+    assert task["status"] == "queued"
+    assert task["recovery_count"] == 1
+    recovered = restarted.recover(run_id, bounds=BOUNDS)
+    assert recovered["status"] == "completed"
+    assert GeometryNanobotRuntime(tmp_path).get_mesh(mesh["mesh_id"])["revision"] == 2
+
+
+@pytest.mark.parametrize("bot_count", [10, 25, 50, 100])
+def test_scaled_swarm_recovers_one_failed_task_without_losing_commits(tmp_path, bot_count):
+    import time
+    from jarvis_worker.swarm.nanobots import NanobotCoordinator
+
+    vertices = []
+    faces = []
+    for i in range(bot_count):
+        base = len(vertices)
+        x = i * 3
+        vertices.extend([[x, 0, 0], [x + 1, 0, 0], [x, 1, 0]])
+        faces.append([base, base + 1, base + 2])
+    geometry = GeometryNanobotRuntime(tmp_path)
+    mesh = geometry.import_mesh(f"Scale {bot_count}", vertices, faces)
+    coordinator = NanobotCoordinator(tmp_path, geometry)
+    face_ids = mesh["geometry"]["face_ids"]
+    tight_bounds = {"min": [-1, -1, -1], "max": [(bot_count - 1) * 3 - 0.1, 2, 2]}
+    start = time.perf_counter()
+    failed_run = coordinator.construct(mesh["mesh_id"], face_ids=face_ids,
+        bot_count=bot_count, bounds=tight_bounds)
+    assert failed_run["status"] == "review"
+    assert sum(task["status"] == "completed" for task in failed_run["tasks"]) == bot_count - 1
+    assert sum(task["status"] == "failed" for task in failed_run["tasks"]) == 1
+    recovered = coordinator.recover(failed_run["run_id"],
+        bounds={"min": [-1, -1, -1], "max": [bot_count * 3 + 1, 2, 2]})
+    elapsed = time.perf_counter() - start
+    assert recovered["status"] == "completed"
+    persisted = GeometryNanobotRuntime(tmp_path).get_mesh(mesh["mesh_id"])
+    assert persisted["revision"] == bot_count + 1
+    assert len(persisted["geometry"]["faces"]) == bot_count * 3
+    assert recovered["peak_active_workers"] <= 4
+    print(f"recovery_scale bots={bot_count} active_cap=4 completed={bot_count} elapsed_s={elapsed:.3f}")
 
 
 def test_two_bots_targeting_same_stable_face_conflict_without_corruption(tmp_path):

@@ -2,72 +2,44 @@
 
 Last updated: 2026-12-27
 
-## Checkout
+## Checkout and preservation
 
 - Repository: `simpleedits121-ui/Jarvis-sandbox-`
 - Branch: `feature/spatial-os-product`
-- HEAD: `2cce716` (`Harden saved spatial anchors and reset window layout`)
-- Remote branch was aligned with HEAD when inspected.
-- Working tree is not clean. Model Forge files in `worker/jarvis_worker/modelforge/`, its worker import in `worker/jarvis_worker/main.py`, and its tests were already uncommitted when this BOT-001 work began. They were preserved and not redesigned. BOT-001 also adds code to `main.py`.
-- No Android Gradle wrapper or system Gradle executable is available in this environment; the Android changes have not been build-verified here.
+- Current base at start of this work: `cc5831fd5ffc5e886a5aae07a36fb5ad5ba0ee70` (ahead of origin by the two BOT coordinator commits).
+- Existing ModelForge work remains in the worktree and is not part of the JARVIS commit: its import hunk in `worker/jarvis_worker/main.py`, `worker/jarvis_worker/modelforge/`, and ModelForge tests/helpers under `worker/tests/`.
+- Android build verification is unavailable here: no Gradle wrapper or system Gradle executable is present. No device test was run.
 
-## Phase and implementation
+## Swarm implementation and boundaries
 
-BOT-001 and a first bounded BOT-002/BOT-003 coordinator slice are implemented. OBJ/JSON meshes receive stable per-face IDs. Face-split operations persist inverse patches, allowing a bot transaction to roll back without restoring an obsolete whole-mesh snapshot. A local coordinator registers 1–100 logical bots, assigns distinct face IDs, persists task records, schedules at most four worker threads, applies actual split operations to one shared mesh, detects duplicate active face ownership, records failures, and can reassign failed tasks with corrected bounds. Bots prepare disjoint edits concurrently; stable-ID compare-and-swap commits are serialized and revisioned.
+The Python FastAPI worker imports and persists OBJ/JSON mesh geometry, exposes inspection/export, and supports bounded stable-face splitting plus bounded vertex translation/rotation. Geometry operations validate the full mesh, enforce expected revisions and work bounds, and persist operation-specific inverse patches. Rollback checks the affected face/vertex values before applying the inverse, so a later edit to another region remains intact and a conflicting inverse fails safely.
 
-Worker routes:
+The coordinator persists bot/task/run state, stable face IDs, revisioned commits, task dependencies, failure records and retries. It accepts up to 100 logical bot identities, schedules at most four active worker threads, and caps queued work at 500. Dependency waves wait for prerequisites and block dependents on failure. Restart recovery requeues interrupted work for explicit reassignment. Face-level ownership prevents duplicate active assignments; mesh commits are serialized and use stable-ID compare-and-swap.
 
-- `POST /api/v1/spatial/meshes`
-- `POST /api/v1/spatial/meshes/obj`
-- `GET /api/v1/spatial/bot-001`
-- `GET /api/v1/spatial/meshes/{mesh_id}`
-- `GET /api/v1/spatial/meshes/{mesh_id}/inspect`
+This is a single-worker local coordinator, not distributed execution. The planner accepts explicit face assignments and dependency maps; it does not infer arbitrary construction plans from natural-language objectives. The Android screen supports OBJ import, current split operation, rollback and ten-bot construction/status. The new transform endpoint is available in the worker but is not exposed in the Android UI.
+
+## Relevant worker routes
+
+- `POST /api/v1/spatial/meshes/obj`, `POST /api/v1/spatial/meshes`
+- `GET /api/v1/spatial/meshes/{mesh_id}`, `GET /api/v1/spatial/meshes/{mesh_id}/inspect`
 - `POST /api/v1/spatial/meshes/{mesh_id}/bot-001/split-face`
-- `GET /api/v1/spatial/meshes/{mesh_id}/export.obj`
+- `POST /api/v1/spatial/meshes/{mesh_id}/bot-001/transform`
 - `POST /api/v1/spatial/meshes/{mesh_id}/bot-001/rollback`
+- `GET /api/v1/spatial/meshes/{mesh_id}/export.obj`
 - `GET /api/v1/spatial/swarm`
 - `POST /api/v1/spatial/meshes/{mesh_id}/swarm/construction`
 - `POST /api/v1/spatial/swarm/runs/{run_id}/recover`
 
-The worker accepts OBJ and JSON meshes. The Android screen provides OBJ file selection, a first-face edit, rollback, ten-bot construction and swarm counter visibility. GLB decoding and arbitrary face selection remain unimplemented.
+## Verification
 
-## Files changed for BOT-001
+- Full worker regression suite: `PYTHONPATH="$TMPDIR/jarvis-test-site:worker" pytest -q worker/tests` — 200 passed, 600 deprecation warnings in 46.27 seconds. It includes API, geometry, transaction rollback, concurrent disjoint-face preparation, overlap rejection, dependency failure/recovery, interrupted-run recovery, and scale stress tests.
+- `python -m compileall -q worker/jarvis_worker worker/tests/test_nanobot.py` — passed.
+- `git diff --check` — passed before this final state brief edit; rerun before commit.
+- BOT-004 failure/recovery stress test: `PYTHONPATH="$TMPDIR/jarvis-test-site:worker" pytest -q -s worker/tests/test_nanobot.py -k scaled_swarm_recovers` — 4 passed. Logical bots / active cap / elapsed: 10 / 4 / 0.127 s; 25 / 4 / 0.365 s; 50 / 4 / 1.107 s; 100 / 4 / 4.397 s. Each case forced one failure on a restricted bounds lease, retained successful commits, recovered the failed task with corrected bounds, and verified persisted geometry.
 
-- `worker/jarvis_worker/spatial/nanobot.py` — geometry inspection, BOT-001 work bounds, revision checks, staged edit validation and atomic persistence.
-- `worker/jarvis_worker/main.py` — authenticated import, inspect, read, state and split-face routes. This file also contains pre-existing Model Forge edits.
-- `worker/tests/test_nanobot.py` — real geometry delta, persistence, rollback-on-failure, stale revision, world bounds and API coverage.
-- `app/src/main/java/com/jarvis/sandbox/SpatialForge.kt` — BOT-001 status and mesh operation summaries.
-- `worker/README.md` — API contract and limits.
+## Known limitations
 
-## Verification checkpoint
-
-- `PYTHONPATH="$TMPDIR/jarvis-test-site:worker" pytest -q worker/tests/test_nanobot.py` — 19 passed.
-- `PYTHONPATH="$TMPDIR/jarvis-test-site:worker" pytest -q worker/tests` — 191 passed; deprecation warnings from the supplied FastAPI/Starlette overlay.
-- `python -m compileall -q worker/jarvis_worker/spatial/nanobot.py worker/jarvis_worker/main.py worker/tests/test_nanobot.py` — passed after the snapshot/API additions.
-- `git diff --check` — passed after the implementation and documentation changes.
-- No Android build or device verification was performed.
-
-## Host swarm workload measurements
-
-Run against 100 independent triangle targets per generated mesh in this container. Each selected face was actually split and persisted. The coordinator recorded a four-worker peak and cap in every run; these are host results, not Moto G96 measurements.
-
-| Logical bots | Completed tasks | Peak workers | Elapsed seconds | Tasks/second | Process CPU seconds | Peak RSS KiB |
-|---:|---:|---:|---:|---:|---:|---:|
-| 10 | 10 | 4 | 0.671 | 14.90 | 0.894 | 27164 |
-| 25 | 25 | 4 | 1.944 | 12.86 | 2.837 | 28428 |
-| 50 | 50 | 4 | 5.416 | 9.23 | 8.177 | 29120 |
-| 100 | 100 | 4 | 15.040 | 6.65 | 22.991 | 30888 |
-
-## Next exact action
-
-Remaining milestone work: robust worker interruption recovery, dependency-aware planner tasks, and target-device 25/50/100-bot benchmarks. Build and exercise the Android debug app in CI/device. Host workloads are Python worker measurements; commit serialization remains a throughput limit.
-
-## Risks and open work
-
-- Only triangle-split is implemented; repair and arbitrary vertex/face edits are not.
-- OBJ import/export is implemented; GLB decoding is not.
-- Rollback applies an operation-specific inverse patch and supports latest BOT-001 rollback.
-- Coordinator retry reassigns failed tasks into a new run; full interrupted-run recovery and task dependency planning remain open.
-- Cross-process concurrent writer locking is not implemented; revision checks and a per-process lock protect the normal single-worker runtime.
-- Android source changes need CI/Gradle build verification in an environment with Android build tooling.
-- Existing Model Forge work remains uncommitted and must not be overwritten by follow-up edits.
+- Geometry construction operations currently cover stable-face splitting and rigid vertex transforms; broader modeling operations are outside this scope.
+- Cross-process writer locking is not implemented; the runtime lock and revision checks protect the single-worker process.
+- Android build and device integration remain unverified because this environment lacks Android build tooling.
+- The ModelForge work listed above is preserved and must remain outside the JARVIS commit.

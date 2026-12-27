@@ -337,6 +337,57 @@ class GeometryNanobotRuntime:
             return {"mesh_id": mesh_id, "revision": staged["revision"], "operation": operation,
                     "inspection": inspection}
 
+    def transform_vertices(self, mesh_id: str, *, expected_revision: int,
+                           translation: Any, rotation: Any, bounds: Any,
+                           vertex_indices: list[int] | None = None,
+                           bot_id: str = "BOT-001") -> dict[str, Any]:
+        if isinstance(expected_revision, bool) or not isinstance(expected_revision, int) or expected_revision < 1:
+            raise ValueError("expected_revision must be a positive integer")
+        translation = _vector(translation, "translation")
+        rotation = _vector(rotation, "rotation", maximum=360_000.0)
+        if not isinstance(bounds, dict):
+            raise ValueError("work bounds must include min and max")
+        low, high = _vector(bounds.get("min"), "work bounds min"), _vector(bounds.get("max"), "work bounds max")
+        if any(low[i] >= high[i] for i in range(3)):
+            raise ValueError("work bounds min must be below max")
+        with self._lock:
+            original = self._read(mesh_id)
+            if original["revision"] != expected_revision:
+                raise ValueError(f"Revision conflict: expected {expected_revision}, current revision is {original['revision']}")
+            selected = list(range(len(original["vertices"]))) if vertex_indices is None else vertex_indices
+            if not selected or len(set(selected)) != len(selected):
+                raise ValueError("vertex_indices must be non-empty and unique")
+            if any(isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(original["vertices"])
+                   for index in selected):
+                raise ValueError("vertex_indices contains an invalid index")
+            staged = copy.deepcopy(original)
+            changes = []
+            for index in selected:
+                before = list(staged["vertices"][index])
+                after = _local_to_world(before, translation, rotation)
+                if any(not low[axis] <= after[axis] <= high[axis] for axis in range(3)):
+                    raise ValueError("Transformed vertex lies outside BOT-001's leased work bounds")
+                staged["vertices"][index] = after
+                changes.append({"index": index, "before": before, "after": after})
+            inspection = inspect_mesh(staged)
+            if not inspection["valid_geometry"]:
+                raise ValueError("Transform would create degenerate geometry")
+            now = time.time()
+            operation = {"operation_id": str(uuid.uuid4()), "bot_id": bot_id,
+                         "type": "transform_vertices", "status": "committed",
+                         "base_revision": expected_revision, "result_revision": expected_revision + 1,
+                         "vertex_indices": selected, "change": {"vertices_modified": len(selected)},
+                         "before_sha256": _mesh_hash(original), "after_sha256": _mesh_hash(staged),
+                         "validation": inspection, "work_bounds": {"min": low, "max": high}, "time": now,
+                         "rollback_patch": {"vertex_changes": changes}}
+            staged["revision"] = expected_revision + 1
+            staged["updated_at"] = now
+            staged["operations"] = (staged.get("operations", []) + [operation])[-100:]
+            staged["rollback_checkpoint"] = {"operation_id": operation["operation_id"]}
+            self._write(staged)
+            return {"mesh_id": mesh_id, "revision": staged["revision"],
+                    "operation": operation, "inspection": inspection}
+
     def rollback_latest(self, mesh_id: str, *, expected_revision: int) -> dict[str, Any]:
         if isinstance(expected_revision, bool) or not isinstance(expected_revision, int) or expected_revision < 2:
             raise ValueError("expected_revision must be an integer of at least 2")
@@ -365,39 +416,51 @@ class GeometryNanobotRuntime:
             if operation_id in already:
                 raise ValueError("Operation has already been rolled back")
             target = next((row for row in original.get("operations", [])
-                           if row.get("operation_id") == operation_id and row.get("type") == "split_face"), None)
+                           if row.get("operation_id") == operation_id), None)
             patch = target.get("rollback_patch") if isinstance(target, dict) else None
             if not isinstance(patch, dict):
                 raise ValueError("No committed reversible split operation was found")
             staged = copy.deepcopy(original)
             before_hash = _mesh_hash(original)
-            child_faces = patch.get("child_faces")
-            if not isinstance(child_faces, list) or len(child_faces) != 3:
-                raise ValueError("Rollback operation patch is invalid")
-            positions = []
-            child_face_ids = patch.get("child_face_ids")
-            if not isinstance(child_face_ids, list) or len(child_face_ids) != 3:
-                raise ValueError("Rollback operation patch is invalid")
-            for child, child_id in zip(child_faces, child_face_ids):
-                matches = [index for index, (face, face_id) in enumerate(zip(staged["faces"], staged["face_ids"]))
-                           if face == child and face_id == child_id]
-                if len(matches) != 1:
-                    raise ValueError("Rollback conflict: edited faces changed after this operation")
-                positions.append(matches[0])
-            if len(set(positions)) != 3:
-                raise ValueError("Rollback conflict: operation faces are ambiguous")
-            insert_at = min(positions)
-            staged["faces"] = [face for index, face in enumerate(staged["faces"]) if index not in set(positions)]
-            staged["face_ids"] = [face_id for index, face_id in enumerate(staged["face_ids"]) if index not in set(positions)]
-            original_face = patch.get("original_face")
-            if not isinstance(original_face, list) or len(original_face) != 3:
-                raise ValueError("Rollback operation patch is invalid")
-            staged["faces"].insert(insert_at, original_face)
-            staged["face_ids"].insert(insert_at, patch.get("original_face_id", str(uuid.uuid4())))
-            added_vertex = patch.get("added_vertex")
-            if isinstance(added_vertex, int) and not isinstance(added_vertex, bool) and added_vertex == len(staged["vertices"]) - 1:
-                if all(added_vertex not in face for face in staged["faces"]):
-                    staged["vertices"].pop()
+            if target.get("type") == "split_face":
+                child_faces = patch.get("child_faces")
+                child_face_ids = patch.get("child_face_ids")
+                if not isinstance(child_faces, list) or len(child_faces) != 3 or not isinstance(child_face_ids, list) or len(child_face_ids) != 3:
+                    raise ValueError("Rollback operation patch is invalid")
+                positions = []
+                for child, child_id in zip(child_faces, child_face_ids):
+                    matches = [index for index, (face, face_id) in enumerate(zip(staged["faces"], staged["face_ids"]))
+                               if face == child and face_id == child_id]
+                    if len(matches) != 1:
+                        raise ValueError("Rollback conflict: edited faces changed after this operation")
+                    positions.append(matches[0])
+                if len(set(positions)) != 3:
+                    raise ValueError("Rollback conflict: operation faces are ambiguous")
+                insert_at = min(positions)
+                staged["faces"] = [face for index, face in enumerate(staged["faces"]) if index not in set(positions)]
+                staged["face_ids"] = [face_id for index, face_id in enumerate(staged["face_ids"]) if index not in set(positions)]
+                original_face = patch.get("original_face")
+                if not isinstance(original_face, list) or len(original_face) != 3:
+                    raise ValueError("Rollback operation patch is invalid")
+                staged["faces"].insert(insert_at, original_face)
+                staged["face_ids"].insert(insert_at, patch.get("original_face_id", str(uuid.uuid4())))
+                added_vertex = patch.get("added_vertex")
+                if isinstance(added_vertex, int) and not isinstance(added_vertex, bool) and added_vertex == len(staged["vertices"]) - 1:
+                    if all(added_vertex not in face for face in staged["faces"]):
+                        staged["vertices"].pop()
+            elif target.get("type") == "transform_vertices":
+                changes = patch.get("vertex_changes")
+                if not isinstance(changes, list) or not changes:
+                    raise ValueError("Rollback operation patch is invalid")
+                for change in changes:
+                    index = change.get("index")
+                    if (isinstance(index, bool) or not isinstance(index, int) or
+                            not 0 <= index < len(staged["vertices"]) or staged["vertices"][index] != change.get("after")):
+                        raise ValueError("Rollback conflict: transformed vertex changed after this operation")
+                for change in changes:
+                    staged["vertices"][change["index"]] = change["before"]
+            else:
+                raise ValueError("No committed reversible geometry operation was found")
             inspection = inspect_mesh(staged)
             if not inspection["valid_geometry"]:
                 raise ValueError("Rollback patch failed geometry validation")

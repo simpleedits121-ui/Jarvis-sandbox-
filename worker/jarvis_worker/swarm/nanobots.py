@@ -40,9 +40,11 @@ class NanobotCoordinator:
         # that face is no longer available.
         for run in self.state["runs"]:
             for task in run.get("tasks", []):
-                if task.get("status") == "running":
+                if task.get("status") in {"running", "reassigned_pending"}:
                     task["status"] = "queued"
                     task["recovery_count"] = int(task.get("recovery_count", 0)) + 1
+                    run["status"] = "interrupted"
+                    run["recovered_at_startup"] = time.time()
         self._save()
 
     def _save(self) -> None:
@@ -59,7 +61,7 @@ class NanobotCoordinator:
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             bots = list(self.state["bots"].values())
-            queued = active = completed = failed = retries = conflicts = 0
+            queued = active = completed = failed = blocked = retries = conflicts = 0
             elapsed = []
             for run in self.state["runs"]:
                 for task in run.get("tasks", []):
@@ -68,17 +70,19 @@ class NanobotCoordinator:
                     active += status == "running"
                     completed += status == "completed"
                     failed += status == "failed"
+                    blocked += status == "blocked"
                     retries += int(task.get("recovery_count", 0))
                     conflicts += "conflict" in str(task.get("error", "")).lower()
                     if isinstance(task.get("elapsed_seconds"), (int, float)):
                         elapsed.append(float(task["elapsed_seconds"]))
             latest = self.state["runs"][-1] if self.state["runs"] else None
             usage = resource.getrusage(resource.RUSAGE_SELF)
-            total = queued + active + completed + failed
+            total = queued + active + completed + failed + blocked
             return {"logical_bot_count": len(bots), "active_workers": self._active_workers,
                     "peak_active_workers": max([self._peak_active_workers] +
                         [int(run.get("peak_active_workers", 0)) for run in self.state["runs"]]),
                     "queued_tasks": queued, "completed_tasks": completed, "failed_tasks": failed,
+                    "blocked_tasks": blocked,
                     "retry_count": retries, "max_active_workers": MAX_ACTIVE_WORKERS,
                     "max_logical_bots": MAX_LOGICAL_BOTS, "max_queued_tasks": MAX_QUEUED_TASKS,
                     "total_tasks": total, "conflict_count": conflicts,
@@ -89,7 +93,8 @@ class NanobotCoordinator:
                     "bots": copy.deepcopy(bots)}
 
     def construct(self, mesh_id: str, *, face_ids: list[str], bot_count: int,
-                  bounds: dict[str, Any], task_id: str | None = None) -> dict[str, Any]:
+                  bounds: dict[str, Any], task_id: str | None = None,
+                  dependencies: dict[str, list[str]] | None = None) -> dict[str, Any]:
         if isinstance(bot_count, bool) or not isinstance(bot_count, int) or not 1 <= bot_count <= MAX_LOGICAL_BOTS:
             raise ValueError(f"bot_count must be 1 to {MAX_LOGICAL_BOTS}")
         if not isinstance(face_ids, list) or not face_ids or len(face_ids) > MAX_QUEUED_TASKS:
@@ -98,6 +103,23 @@ class NanobotCoordinator:
             raise ValueError("Every target must be a stable face ID")
         if len(set(face_ids)) != len(face_ids):
             raise ValueError("A face may only be assigned once in a construction run")
+        dependencies = dependencies or {}
+        if not isinstance(dependencies, dict) or any(key not in face_ids for key in dependencies):
+            raise ValueError("Dependencies must reference assigned face IDs")
+        for key, deps in dependencies.items():
+            if not isinstance(deps, list) or any(dep not in face_ids or dep == key for dep in deps):
+                raise ValueError("Dependencies must reference different assigned face IDs")
+        remaining = set(face_ids)
+        completed_ids: set[str] = set()
+        waves: list[list[str]] = []
+        while remaining:
+            ready = [face_id for face_id in face_ids if face_id in remaining and
+                     set(dependencies.get(face_id, [])) <= completed_ids]
+            if not ready:
+                raise ValueError("Construction task dependencies contain a cycle")
+            waves.append(ready)
+            completed_ids.update(ready)
+            remaining.difference_update(ready)
         mesh = self.geometry.get_mesh(mesh_id)
         geometry = mesh["geometry"]
         known_faces = set(geometry.get("face_ids", []))
@@ -114,9 +136,11 @@ class NanobotCoordinator:
             bots.append(bot_id)
             tasks.append({"task_id": str(uuid.uuid5(uuid.UUID(run_id), face_id)), "face_id": face_id,
                           "bot_id": bot_id, "region_id": f"face/{face_id}", "status": "queued",
+                          "depends_on": list(dependencies.get(face_id, [])),
                           "attempts": 0, "created_at": now})
         run = {"run_id": run_id, "task_id": task_id or run_id, "mesh_id": mesh_id,
                "objective": f"Split {len(tasks)} assigned real mesh faces", "bot_count": bot_count,
+               "dependencies": copy.deepcopy(dependencies),
                "status": "queued", "created_at": now, "tasks": tasks, "conflicts": []}
         with self._lock:
             pending = sum(1 for row in self.state["runs"] for item in row.get("tasks", [])
@@ -162,20 +186,35 @@ class NanobotCoordinator:
                 task["finished_at"] = time.time()
                 self.state["bots"][task["bot_id"]]["status"] = "idle"
                 run["status"] = "running"
-                if all(item["status"] in {"completed", "failed"} for item in tasks):
+                if all(item["status"] in {"completed", "failed", "blocked"} for item in tasks):
                     run["status"] = "completed" if all(item["status"] == "completed" for item in tasks) else "review"
                     run["finished_at"] = time.time()
                 self._save()
             return task
 
-        bot_queues = {bot_id: [task for task in tasks if task["bot_id"] == bot_id]
-                      for bot_id in dict.fromkeys(bots)}
-        with ThreadPoolExecutor(max_workers=min(MAX_ACTIVE_WORKERS, len(bot_queues)),
-                                thread_name_prefix="jarvis-bot") as pool:
-            futures = [pool.submit(lambda queue=queue: [execute(task) for task in queue])
-                       for queue in bot_queues.values()]
-            for future in as_completed(futures):
-                future.result()
+        for wave in waves:
+            wave_tasks = [task for task in tasks if task["face_id"] in wave]
+            ready_tasks = []
+            for task in wave_tasks:
+                blocked_by = [dep for dep in task["depends_on"]
+                              if next(row for row in tasks if row["face_id"] == dep)["status"] != "completed"]
+                if blocked_by:
+                    task.update({"status": "blocked", "error": "Dependency failed: " + ",".join(blocked_by),
+                                 "finished_at": time.time()})
+                else:
+                    ready_tasks.append(task)
+            bot_queues = {bot_id: [task for task in ready_tasks if task["bot_id"] == bot_id]
+                          for bot_id in dict.fromkeys(task["bot_id"] for task in ready_tasks)}
+            if not bot_queues:
+                with self._lock:
+                    self._save()
+                continue
+            with ThreadPoolExecutor(max_workers=min(MAX_ACTIVE_WORKERS, len(bot_queues)),
+                                    thread_name_prefix="jarvis-bot") as pool:
+                futures = [pool.submit(lambda queue=queue: [execute(task) for task in queue])
+                           for queue in bot_queues.values()]
+                for future in as_completed(futures):
+                    future.result()
         run["peak_active_workers"] = self._peak_active_workers
         run["max_worker_limit"] = MAX_ACTIVE_WORKERS
         with self._lock:
@@ -187,17 +226,32 @@ class NanobotCoordinator:
             original = next((row for row in self.state["runs"] if row.get("run_id") == run_id), None)
             if original is None:
                 raise KeyError("Swarm run not found")
-            failed = [item for item in original.get("tasks", []) if item.get("status") == "failed"]
+            failed = [item for item in original.get("tasks", [])
+                      if item.get("status") in {"failed", "blocked"} or
+                      (item.get("status") == "queued" and int(item.get("recovery_count", 0)) > 0)]
             if not failed:
                 raise ValueError("Run has no failed tasks to recover")
             if any(int(item.get("recovery_count", 0)) >= 3 for item in failed):
                 raise ValueError("One or more failed tasks exhausted the retry limit")
             face_ids = [item["face_id"] for item in failed]
+            dependencies = {item["face_id"]: [dep for dep in item.get("depends_on", []) if dep in face_ids]
+                            for item in failed}
             mesh_id = original["mesh_id"]
             bot_count = original["bot_count"]
             parent_task_id = original.get("task_id")
-        replacement = self.construct(mesh_id, face_ids=face_ids, bot_count=bot_count,
-                                     bounds=bounds, task_id=parent_task_id)
+            for item in failed:
+                item["status"] = "reassigned_pending"
+            self._save()
+        try:
+            replacement = self.construct(mesh_id, face_ids=face_ids, bot_count=bot_count,
+                                         bounds=bounds, task_id=parent_task_id,
+                                         dependencies=dependencies)
+        except Exception:
+            with self._lock:
+                for item in failed:
+                    item["status"] = "failed"
+                self._save()
+            raise
         with self._lock:
             for item in failed:
                 item["status"] = "reassigned"
