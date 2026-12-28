@@ -86,6 +86,7 @@ class ConstructionTests(unittest.TestCase):
         invalid = [
             {"name": "bad", "parts": [{"primitive": "box", "size": [1, 0, 1]}]},
             {"name": "bad", "parts": [{"primitive": "box", "size": [1, -1, 1]}]},
+            {"name": "bad", "parts": [{"primitive": "box", "size": [1, True, 1]}]},
             {"name": "bad", "parts": [{"primitive": "box", "size": [1, 1, 1], "code": "import os"}]},
             {"name": "bad", "parts": [{"primitive": "cylinder", "radius": 1, "height": 1, "segments": 1000}]},
             {"name": "bad", "parts": [{"primitive": "sphere", "radius": 1}]},
