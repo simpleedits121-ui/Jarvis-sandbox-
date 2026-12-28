@@ -52,6 +52,8 @@ def _finish(mesh: Mesh) -> Mesh:
     if len(mesh.vertices) > _MAX_VERTICES:
         raise ValueError(f"Construction exceeds {_MAX_VERTICES} vertices")
     mesh.recalculate_normals()
+    if any(abs(value) > _MAX_DIMENSION for vertex in mesh.vertices for value in vertex.to_tuple()):
+        raise ValueError(f"Generated coordinates must stay within +/-{_MAX_DIMENSION}")
     report = validate_mesh(mesh, enforce_closed=True)
     if not report.valid:
         details = "; ".join(issue.message for issue in report.issues[:4])
