@@ -21,6 +21,20 @@ _MAX_RINGS = 64
 
 
 def _vec3(value: Vec3 | Sequence[float], label: str) -> Vec3:
+    if isinstance(value, (str, bytes)):
+        raise ValueError(f"{label} must be a 3D vector")
+    if not isinstance(value, (Vec3, list, tuple, dict)):
+        raise ValueError(f"{label} must be a 3D vector")
+    if isinstance(value, (list, tuple)):
+        if len(value) != 3:
+            raise ValueError(f"{label} must contain exactly 3 components")
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in value):
+            raise ValueError(f"{label} components must be numbers")
+    if isinstance(value, dict):
+        if any(k not in value for k in ("x", "y", "z")):
+            raise ValueError(f"{label} must contain x, y and z")
+        if any(isinstance(value[k], bool) or not isinstance(value[k], (int, float)) for k in ("x", "y", "z")):
+            raise ValueError(f"{label} components must be numbers")
     try:
         result = Vec3.from_any(value)  # type: ignore[arg-type]
     except (TypeError, ValueError, KeyError, IndexError) as exc:
@@ -33,6 +47,8 @@ def _vec3(value: Vec3 | Sequence[float], label: str) -> Vec3:
 
 
 def _positive(value: float, label: str, *, maximum: float = _MAX_DIMENSION) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a number")
     try:
         number = float(value)
     except (TypeError, ValueError) as exc:
@@ -160,6 +176,8 @@ def extrude_face(mesh: Mesh, face_index: int, distance: float) -> Mesh:
         raise ValueError("face_index must be an integer")
     if face_index < 0 or face_index >= len(mesh.faces):
         raise IndexError(f"Face index {face_index} out of range")
+    if isinstance(distance, bool) or not isinstance(distance, (int, float)):
+        raise ValueError("distance must be a number")
     amount = float(distance)
     if not math.isfinite(amount) or abs(amount) <= 1e-9 or abs(amount) > _MAX_DIMENSION:
         raise ValueError(f"distance must be finite, non-zero and <= {_MAX_DIMENSION} in magnitude")
