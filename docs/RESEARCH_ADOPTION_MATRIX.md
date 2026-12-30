@@ -19,6 +19,13 @@
 | Image-to-3D alternatives | [Hunyuan3D](https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1), [InstantMesh](https://github.com/TencentARC/InstantMesh) | Candidate shape/texture generation backends | Keep behind a provider interface; benchmark output topology, texture quality, runtime and VRAM before selecting | Hardware, model and dependency requirements vary; do not bundle weights in the Android app |
 | Swarm planning | Existing JARVIS Planner + SwarmRuntime | Validated dependency DAG, bounded workers, permissioned skills, checkpoints, recovery and corrective rounds | Preserve and extend; geometry graph execution is now exposed as a permissioned skill | Do not add LangGraph/CrewAI/ROS as a second orchestrator without a demonstrated gap |
 | Shared spatial memory | Existing JARVIS scene store + shared memory | Stable object IDs, regions, operation history, checkpoints and task-scoped context | Keep one source of truth; future work should add object-level revisions and spatial queries to this store | Avoid duplicate scene DBs and uncoordinated agent writes |
+| Multi-agent workflow runtime | [LangGraph](https://github.com/langchain-ai/langgraph) | Stateful graph execution, durable checkpoints, streaming and human-in-the-loop interrupts | Reuse its design patterns only; JARVIS already has dependency DAGs, checkpoints, retries, recovery and approvals | Adding a second runtime duplicates the existing coordinator and adds dependencies |
+| Multi-agent framework (historical) | [Microsoft AutoGen](https://github.com/microsoft/autogen) | Conversable agents and group-chat patterns are useful historical references | Do not adopt; inspect interaction patterns only | Upstream repository is archived and no longer maintained |
+| Scene composition | [OpenUSD](https://openusd.org/) | Layer stacks, references, payloads and non-destructive overrides for large collaborative scenes | Consider as an authoring/interchange bridge if multi-tool scene composition becomes a real requirement | Large C++ ecosystem; not a lightweight Android runtime or replacement for the local scene store |
+| Runtime asset format | [glTF 2.0 / GLB](https://www.khronos.org/gltf/) | Portable scene hierarchy, meshes, PBR materials, textures, skins and animation | Keep GLB as the delivery/import boundary; retain editable operations in JARVIS graph and scene metadata | glTF is a runtime delivery format, not a complete procedural authoring history |
+| Physics and collision | [Rapier3D](https://rapier.rs/) | Cross-platform rigid-body simulation, joints, collision events and scene queries | Evaluate after actual mesh generation for collision-aware placement and physical validation | Rust/native integration and Android arm64 packaging must be benchmarked first |
+| Multi-view reconstruction | [VGGT](https://github.com/facebookresearch/vggt) | Estimates camera parameters, point maps, depth maps and 3D tracks from multiple views | Optional GPU vision stage when users provide several images/views | PyTorch model pipeline; not a realistic always-on Moto G96 local model |
+| Image segmentation | [SAM 2](https://github.com/facebookresearch/sam2) | Promptable image/video masks and object tracking | Optional vision preprocessor to isolate object parts and reference regions | Model weights and inference requirements make it a separate vision backend, not a core worker dependency |
 
 ## License and provenance notes
 
@@ -76,3 +83,10 @@ Added `worker/jarvis_worker/spatial/graph.py` and exported its API from `spatial
 - https://github.com/microsoft/TRELLIS.2
 - https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1
 - https://github.com/TencentARC/InstantMesh
+- https://github.com/langchain-ai/langgraph
+- https://github.com/microsoft/autogen
+- https://openusd.org/
+- https://www.khronos.org/gltf/
+- https://rapier.rs/
+- https://github.com/facebookresearch/vggt
+- https://github.com/facebookresearch/sam2
