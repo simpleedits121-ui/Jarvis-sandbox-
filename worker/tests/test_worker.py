@@ -2999,3 +2999,280 @@ def test_project_edit_refreshes_glb_artifact_and_rolls_back_on_export_failure(tm
     assert hashlib.sha256((APP_ROOT / artifact_moved["path"]).read_bytes()).hexdigest() == artifact_moved["sha256"]
     assert list(OUTPUTS.glob(".*.edit.glb")) == []
     assert list(OUTPUTS.glob(".*.backup")) == []
+
+
+def test_project_catalog_rejects_unsafe_ids_and_removes_trimmed_scene_files(tmp_path):
+    from jarvis_worker.projects import ProjectCatalog
+
+    catalog = ProjectCatalog(tmp_path)
+    invalid_ids = [
+        "", ".", "..", "bad\x00id", "bad\nid", "bad\rid", "bad\tid", "bad\x7fid",
+        "bad/id", "bad\\id", "bad id", "bad:id", "-leading", ".hidden", "a" * 129,
+        None, 7,
+    ]
+    for bad in invalid_ids:
+        with pytest.raises(ValueError, match="Invalid project ID"):
+            catalog.save_scene(bad, {"objects": []})
+        with pytest.raises(ValueError, match="Invalid project ID"):
+            catalog.save({"project_id": bad, "status": "completed"})
+    assert not list(catalog.root.glob("*"))
+
+    catalog.save_scene("trim-000", {"objects": [{"id": "old"}]})
+    for index in range(101):
+        catalog.save({"project_id": f"trim-{index:03d}", "status": "completed"})
+    assert catalog.get("trim-000") is None
+    assert catalog.get_scene("trim-000") is None
+    assert not (catalog.root / "trim-000.scene.json").exists()
+    assert len(catalog.list(100)) == 100
+    catalog.save_scene("trim-100", {"objects": [{"id": "kept"}]})
+    assert catalog.get_scene("trim-100")["objects"][0]["id"] == "kept"
+    assert list(catalog.root.glob(".*.tmp")) == []
+    assert list(catalog.root.glob(".*.scene.*.tmp")) == []
+
+    assert client.get("/api/v1/projects/bad%00id").status_code == 404
+    assert client.get("/api/v1/projects/" + "a" * 129).status_code == 404
+    assert client.post("/api/v1/projects/" + "a" * 129 + "/open").status_code == 404
+
+
+def test_spatial_operation_api_propagates_parent_scale_and_rejects_explicit_nulls():
+    parent_response = client.post("/api/v1/spatial/operations", json={
+        "operation": "create_primitive", "type": "cube", "name": "APIParentCube",
+        "parameters": {"size": [1, 1, 1]}, "transform": {"position": [0, 0, 0]},
+    })
+    assert parent_response.status_code == 200, parent_response.text
+    parent = parent_response.json()["object"]
+    child_response = client.post("/api/v1/spatial/operations", json={
+        "operation": "create_primitive", "type": "cube", "name": "APIChildCube",
+        "parent": parent["id"], "parameters": {"size": [2, 1, 1]},
+        "transform": {"position": [1, 0, 0]},
+    })
+    assert child_response.status_code == 200, child_response.text
+    child = child_response.json()["object"]
+    assert child["parent"] == parent["id"]
+    assert child["scale"] == [2.0, 1.0, 1.0]
+
+    duplicated = client.post("/api/v1/spatial/operations", json={
+        "operation": "duplicate", "object_id": child["id"],
+        "name": "APIChildScaled", "scale": [3, 2, 1],
+    })
+    assert duplicated.status_code == 200, duplicated.text
+    clone = duplicated.json()["object"]
+    assert clone["scale"] == [3.0, 2.0, 1.0]
+    assert clone["parent"] == parent["id"]
+
+    unlinked = client.post("/api/v1/spatial/operations", json={
+        "operation": "set_parent", "object_id": child["id"], "parent": None,
+    })
+    assert unlinked.status_code == 200, unlinked.text
+    assert unlinked.json()["object"]["parent"] is None
+    unparented = client.post("/api/v1/spatial/operations", json={
+        "operation": "create_primitive", "type": "cube", "name": "APINullParentCube",
+        "parent": None,
+    })
+    assert unparented.status_code == 200, unparented.text
+    assert unparented.json()["object"]["parent"] is None
+
+    before_invalid = client.get("/api/v1/spatial/scene").json()["scene"]
+    invalid_payloads = [
+        ({"operation": "duplicate", "object_id": child["id"], "scale": None}, "Invalid scale"),
+        ({"operation": "create_primitive", "type": "cube", "name": None}, "Object name"),
+        ({"operation": "create_primitive", "type": None, "name": "APIBadType"}, "Unsupported primitive"),
+        ({"operation": "set_parent", "object_id": child["id"]}, "required"),
+        ({"operation": "create_primitive", "type": "cube", "name": "APIOrphan",
+          "parent": "missing-parent-id"}, "Parent object not found"),
+    ]
+    for payload, expected_detail in invalid_payloads:
+        response = client.post("/api/v1/spatial/operations", json=payload)
+        assert response.status_code == 400, (payload, response.text)
+        assert expected_detail in response.json()["detail"]
+    assert client.get("/api/v1/spatial/scene").json()["scene"] == before_invalid
+
+
+def test_spatial_export_routes_are_concurrency_safe_and_reject_malformed_scenes(monkeypatch):
+    import copy
+    from concurrent.futures import ThreadPoolExecutor
+    import jarvis_worker.main as main_module
+    from jarvis_worker.main import OUTPUTS, SPATIAL
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        responses = list(pool.map(lambda _: main_module.spatial_export_glb(), range(4)))
+    assert all(response.status_code == 200 for response in responses)
+    assert all(response.body[:4] == b"glTF" for response in responses)
+    assert len({response.body for response in responses}) == 1
+    assert all(response.headers["x-jarvis-object-count"] == str(len(SPATIAL.snapshot()["scene"]["objects"]))
+               for response in responses)
+    assert list(OUTPUTS.glob(".jarvis_spatial_export_*.glb")) == []
+
+    malformed = copy.deepcopy(SPATIAL.snapshot()["scene"])
+    malformed["objects"] = [{
+        "id": "bad-object", "name": "BadObject", "type": "cube", "scale": [1, 1, 1],
+        "transform": {"position": None, "rotation": [0, 0, 0]},
+    }]
+    monkeypatch.setattr(SPATIAL, "snapshot", lambda: {"scene": malformed, "recent_events": []})
+    glb_response = client.get("/api/v1/spatial/export/glb")
+    assert glb_response.status_code == 400
+    assert "Scene export failed" in glb_response.json()["detail"]
+    obj_response = client.get("/api/v1/spatial/export/obj")
+    assert obj_response.status_code == 409
+    assert "invalid position" in obj_response.json()["detail"].lower()
+    assert list(OUTPUTS.glob(".jarvis_spatial_export_*.glb")) == []
+
+
+def test_project_edit_rolls_back_when_snapshot_save_fails(monkeypatch):
+    from jarvis_worker.agent import save_config
+    from jarvis_worker.main import APP_ROOT, PROJECTS, SWARM
+
+    for lease in list(SWARM.region_leases()):
+        SWARM.release_region_lease(lease["agent_id"], lease["region_id"], lease["lease_id"])
+    save_config(APP_ROOT, {"local_base_url": "", "local_model": ""})
+    built = client.post("/api/v1/spatial/nano-build", json={"goal": "build a workshop"}).json()
+    assert built["ok"] is True, built
+    project_id = built["workflow"]["project_id"]
+    project_before = PROJECTS.get(project_id)
+    snapshot_before = PROJECTS.get_scene(project_id)
+    live_before = client.get("/api/v1/spatial/scene").json()["scene"]
+    target = snapshot_before["objects"][0]["id"]
+
+    monkeypatch.setattr(PROJECTS, "save_scene",
+                        lambda *_a, **_k: (_ for _ in ()).throw(OSError("simulated snapshot disk failure")))
+    strict_client = TestClient(app, raise_server_exceptions=False)
+    failed = strict_client.post("/api/v1/spatial/operations", json={
+        "operation": "rename", "object_id": target, "name": "ShouldNotPersist",
+    })
+    assert failed.status_code == 500
+    assert PROJECTS.get(project_id) == project_before
+    assert PROJECTS.get_scene(project_id) == snapshot_before
+    assert client.get("/api/v1/spatial/scene").json()["scene"] == live_before
+    artifact_path = APP_ROOT / project_before["artifact"]["path"]
+    import hashlib
+    assert hashlib.sha256(artifact_path.read_bytes()).hexdigest() == project_before["artifact"]["sha256"]
+
+
+def test_multi_region_workflow_offsets_and_contains_geometry_inside_leases():
+    import jarvis_worker.main as main_module
+    from jarvis_worker.agent import save_config
+    from jarvis_worker.main import APP_ROOT, PROJECTS, SWARM
+
+    for lease in list(SWARM.region_leases()):
+        SWARM.release_region_lease(lease["agent_id"], lease["region_id"], lease["lease_id"])
+    save_config(APP_ROOT, {"local_base_url": "", "local_model": ""})
+    origin = client.post("/api/v1/swarm/regions", json={
+        "agent_id": "geometry", "region_id": "multiregion-occupied-origin",
+        "bounds": {"min": [-200, -20, -200], "max": [200, 200, 200]},
+        "ttl_seconds": 120,
+    })
+    assert origin.status_code == 200, origin.text
+    origin_lease = origin.json()["lease"]
+    try:
+        response = client.post("/api/v1/spatial/nano-build", json={
+            "goal": "Arrange 24 cubes in a row",
+        })
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["ok"] is True, payload
+        workflow = payload["workflow"]
+        assert workflow["status"] == "completed" and workflow["has_scene"] is True
+        project_id = workflow["project_id"]
+        scene = PROJECTS.get_scene(project_id)
+        objects = scene["objects"]
+        assert len(objects) == 24
+        region_ids = {obj["region"] for obj in objects}
+        assert len(region_ids) >= 2
+        work_rows = [row for row in SWARM.list_region_work() if row["region_id"] in region_ids]
+        assert {row["region_id"] for row in work_rows} == region_ids
+        for row in work_rows:
+            assert row["task_id"] == workflow["task_id"]
+            assert row["status"] == "complete" and row["progress"] == 100
+            assert row["bounds"]["min"][0] > 4000.0
+        works_by_id = {row["region_id"]: row for row in work_rows}
+        for obj in objects:
+            assert main_module._object_fits_region(obj, works_by_id[obj["region"]]["bounds"])
+        assert not any(row["region_id"].startswith(f"scene/{workflow['task_id']}")
+                       for row in SWARM.region_leases())
+        downloaded = client.get(f"/api/v1/projects/{project_id}/artifact")
+        assert downloaded.status_code == 200 and downloaded.content[:4] == b"glTF"
+    finally:
+        SWARM.release_region_lease("geometry", origin_lease["region_id"], origin_lease["lease_id"])
+
+
+def test_region_assembly_is_serialized_and_restores_failed_artifacts(monkeypatch):
+    import re
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    import jarvis_worker.main as main_module
+    from jarvis_worker.main import OUTPUTS, PROJECTS, SWARM
+
+    with main_module._rate_lock:
+        main_module._rate_events.clear()
+    task = client.post("/api/v1/swarm/tasks", json={"goal": "Assemble concurrent test regions"}).json()
+    task_id = task["task_id"]
+    region_id = f"assemble-serialized-{task_id[:8]}"
+    bounds = {"min": [41000, 0, 0], "max": [41010, 10, 10]}
+    lease = client.post("/api/v1/swarm/regions", json={
+        "agent_id": "geometry", "region_id": region_id, "bounds": bounds,
+        "task_id": task_id, "ttl_seconds": 120,
+    }).json()["lease"]
+    try:
+        built = client.post("/api/v1/swarm/regions/build", json={
+            "agent_id": "geometry", "region_id": region_id, "lease_id": lease["lease_id"],
+            "operations": [{
+                "operation": "create_primitive", "type": "cube", "name": "AssemblyCube",
+                "parameters": {"size": [1, 1, 1]},
+                "transform": {"position": [41005, 5, 5]},
+            }],
+        })
+        assert built.status_code == 200, built.text
+        for status in ("ready", "complete"):
+            progress = client.post("/api/v1/swarm/regions/work", json={
+                "agent_id": "geometry", "region_id": region_id,
+                "lease_id": lease["lease_id"], "status": status, "progress": 100,
+            })
+            assert progress.status_code == 200 and progress.json()["updated"]
+        body = {"task_id": task_id, "region_ids": [region_id]}
+        safe_task = re.sub(r"[^A-Za-z0-9_-]", "", task_id)[:48]
+        destination = OUTPUTS / f"jarvis_region_assembly_{safe_task}.glb"
+        assert not destination.exists()
+
+        with monkeypatch.context() as context:
+            context.setattr(PROJECTS, "save", lambda *_a, **_k: (_ for _ in ()).throw(
+                RuntimeError("simulated catalog failure")))
+            failed = client.post("/api/v1/swarm/regions/assemble", json=body)
+        assert failed.status_code == 500
+        assert "simulated catalog failure" in failed.json()["detail"]
+        assert not destination.exists()
+        assert PROJECTS.get(task_id) is None
+        assert list(OUTPUTS.glob(f".jarvis_region_assembly_{safe_task}.glb.*")) == []
+
+        real_export = main_module.export_spatial_scene
+        active = {"count": 0, "max": 0}
+        guard = threading.Lock()
+
+        def slow_export(scene, target):
+            with guard:
+                active["count"] += 1
+                active["max"] = max(active["max"], active["count"])
+            time.sleep(0.05)
+            try:
+                return real_export(scene, target)
+            finally:
+                with guard:
+                    active["count"] -= 1
+
+        def assemble(_):
+            with TestClient(app) as local_client:
+                return local_client.post("/api/v1/swarm/regions/assemble", json=body)
+
+        with monkeypatch.context() as context:
+            context.setattr(main_module, "export_spatial_scene", slow_export)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                responses = list(pool.map(assemble, range(2)))
+        assert [response.status_code for response in responses] == [200, 200], [r.text for r in responses]
+        assert active["max"] == 1
+        saved = PROJECTS.get(task_id)
+        assert saved["version"] == 2 and saved["reasoning_mode"] == "region_assembly"
+        downloaded = client.get(f"/api/v1/projects/{task_id}/artifact")
+        assert downloaded.status_code == 200 and downloaded.content[:4] == b"glTF"
+        assert list(OUTPUTS.glob(f".jarvis_region_assembly_{safe_task}.glb.*")) == []
+    finally:
+        SWARM.release_region_lease("geometry", lease["region_id"], lease["lease_id"])

@@ -374,3 +374,115 @@ def test_transform_supports_scale_and_duplicate_preserves_material(tmp_path):
         })
     with pytest.raises(ValueError, match="Object not found"):
         engine.operation({"operation": "duplicate", "object_id": "missing"})
+
+
+def test_explicit_null_vectors_and_invalid_duplicate_transform_are_rejected(tmp_path):
+    engine = SpatialEngine(tmp_path)
+    obj = engine.operation({
+        "operation": "create_primitive", "type": "cube", "name": "Root",
+        "parameters": {"size": [1, 1, 1]},
+    })
+    before = engine.snapshot()["scene"]
+    with pytest.raises(ValueError, match="Invalid position"):
+        engine.operation({
+            "operation": "create_primitive", "type": "cube", "name": "BadNull",
+            "transform": {"position": None},
+        })
+    with pytest.raises(ValueError, match="Invalid position"):
+        engine.operation({
+            "operation": "transform", "object_id": obj["id"],
+            "transform": {"position": None},
+        })
+    with pytest.raises(ValueError, match="Invalid scale"):
+        engine.operation({
+            "operation": "transform", "object_id": obj["id"],
+            "transform": {"scale": None},
+        })
+    with pytest.raises(ValueError, match="Invalid transform"):
+        engine.operation({
+            "operation": "duplicate", "object_id": obj["id"], "transform": "corrupt",
+        })
+    with pytest.raises(ValueError, match="Invalid scale"):
+        engine.operation({
+            "operation": "duplicate", "object_id": obj["id"], "scale": None,
+        })
+    assert engine.snapshot()["scene"] == before
+
+
+def test_object_names_require_explicit_nonempty_values_but_keep_omitted_default(tmp_path):
+    engine = SpatialEngine(tmp_path)
+    default_named = engine.operation({"operation": "create_primitive", "type": "cube"})
+    assert default_named["name"] == "Object"
+    for invalid_name in ("", "   ", None, "Bad\x00Name", "Bad\nName"):
+        with pytest.raises(ValueError, match="Object name"):
+            engine.operation({
+                "operation": "create_primitive", "type": "cube", "name": invalid_name,
+            })
+    for payload in (
+        {"operation": "rename", "object_id": default_named["id"], "name": ""},
+        {"operation": "rename", "object_id": default_named["id"]},
+        {"operation": "rename", "object_id": default_named["id"], "name": "Bad\x00Name"},
+    ):
+        with pytest.raises(ValueError, match="Object name"):
+            engine.operation(payload)
+    assert engine.snapshot()["scene"]["objects"][0]["name"] == "Object"
+
+
+def test_set_parent_requires_explicit_parent_field_and_material_normalizes_alpha(tmp_path):
+    engine = SpatialEngine(tmp_path)
+    parent = engine.operation({"operation": "create_primitive", "type": "cube", "name": "Parent"})
+    child = engine.operation({"operation": "create_primitive", "type": "cube", "name": "Child"})
+    with pytest.raises(ValueError, match="required"):
+        engine.operation({"operation": "set_parent", "object_id": child["id"]})
+    linked = engine.operation({
+        "operation": "set_parent", "object_id": child["id"], "parent": parent["id"],
+    })
+    assert linked["parent"] == parent["id"]
+    unlinked = engine.operation({
+        "operation": "set_parent", "object_id": child["id"], "parent": None,
+    })
+    assert unlinked["parent"] is None
+    material = engine.operation({
+        "operation": "assign_material", "object_id": child["id"],
+        "material": {"base_color": [1, 0, 0], "roughness": 0.5},
+    })
+    assert material["material"]["base_color"] == [1.0, 0.0, 0.0, 1.0]
+
+
+@pytest.mark.parametrize("mutation,message", [
+    ({"type": "mesh"}, "unsupported primitive type"),
+    ({"transform": {"position": None, "rotation": [0, 0, 0]}}, "Invalid position"),
+    ({"transform": {"position": [0, 0, 0], "rotation": None}}, "Invalid rotation"),
+    ({"scale": [-1, 1, 1]}, "Invalid scale"),
+    ({"material": {"base_color": [1, 0], "roughness": 0.5}}, "material color"),
+    ({"material": {"base_color": [1, 0, 0, 1], "roughness": 2}}, "material roughness"),
+])
+def test_export_rejects_malformed_objects_instead_of_dropping_or_defaulting(tmp_path, mutation, message):
+    from jarvis_worker.spatial.export import export_scene
+
+    obj = {
+        "id": "part-1", "name": "Part", "type": "cube", "scale": [1, 1, 1],
+        "transform": {"position": [0, 0, 0], "rotation": [0, 0, 0]},
+        "material": {"base_color": [1, 0, 0, 1], "roughness": 0.5},
+    }
+    obj.update(mutation)
+    with pytest.raises(ValueError, match=message):
+        export_scene({"objects": [obj]}, tmp_path / "bad.glb")
+    assert list(tmp_path.glob("*.glb")) == []
+
+
+def test_transaction_rolls_back_memory_when_final_save_fails(tmp_path, monkeypatch):
+    engine = SpatialEngine(tmp_path)
+    engine.operation({"operation": "create_primitive", "type": "cube", "name": "Keep"})
+    before = engine.snapshot()
+
+    def failing_save():
+        raise OSError("simulated disk failure")
+
+    monkeypatch.setattr(engine, "_save", failing_save)
+    with pytest.raises(OSError, match="simulated disk failure"):
+        engine.transaction(lambda: engine.operation({
+            "operation": "create_primitive", "type": "cube", "name": "Lost",
+        }))
+    assert engine.snapshot()["scene"] == before["scene"]
+    assert engine.snapshot()["recent_events"] == before["recent_events"]

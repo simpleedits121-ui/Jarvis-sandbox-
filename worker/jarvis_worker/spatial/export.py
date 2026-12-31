@@ -134,9 +134,7 @@ def _geometry(kind: str, parameters: dict[str, Any] | None = None) -> tuple[list
 
 def _vector(value: Any, default: tuple[float, float, float], label: str,
             lower: float, upper: float, absolute: bool = False) -> list[float]:
-    if value is None:
-        value = default
-    if not isinstance(value, (list, tuple)) or len(value) != 3:
+    if value is None or not isinstance(value, (list, tuple)) or len(value) != 3:
         raise ValueError(f"Invalid {label}")
     result = []
     for component in value:
@@ -149,8 +147,11 @@ def _vector(value: Any, default: tuple[float, float, float], label: str,
         if not math.isfinite(number):
             raise ValueError(f"Invalid {label}")
         if absolute:
-            number = abs(number)
-        result.append(max(lower, min(upper, number)))
+            if number <= 0:
+                raise ValueError(f"Invalid {label}")
+        elif not lower <= number <= upper:
+            raise ValueError(f"Invalid {label}")
+        result.append(number)
     return result
 
 
@@ -470,10 +471,18 @@ def validate_glb(path: Path, expected_objects: int | None = None) -> dict[str, A
             )}
 
 def export_scene(scene: dict[str, Any], destination: Path) -> dict[str, int]:
-    objects = scene.get("objects", []) if isinstance(scene, dict) else []
-    if not isinstance(objects, list):
-        objects = []
-    objects = [obj for obj in objects[-512:] if isinstance(obj, dict) and obj.get("type") in ALLOWED_TYPES]
+    if not isinstance(scene, dict) or not isinstance(scene.get("objects"), list):
+        raise ValueError("Scene must contain an objects list")
+    raw_objects = scene["objects"]
+    if len(raw_objects) > 512:
+        raise ValueError("Scene exceeds the 512 object limit")
+    objects: list[dict[str, Any]] = []
+    for index, obj in enumerate(raw_objects):
+        if not isinstance(obj, dict):
+            raise ValueError(f"Scene object {index} is invalid")
+        if obj.get("type") not in ALLOWED_TYPES:
+            raise ValueError(f"Scene object {index} has an unsupported primitive type")
+        objects.append(obj)
     blob = bytearray()
     buffer_views: list[dict[str, Any]] = []
     accessors: list[dict[str, Any]] = []
@@ -482,6 +491,12 @@ def export_scene(scene: dict[str, Any], destination: Path) -> dict[str, int]:
     nodes: list[dict[str, Any]] = []
     node_records: list[dict[str, Any]] = []
 
+    for obj in objects:
+        name = obj.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Scene object is missing a name")
+        if any(ord(character) < 32 or ord(character) == 127 for character in name):
+            raise ValueError("Scene object name contains control characters")
     id_to_index: dict[str, int] = {}
     for index, obj in enumerate(objects):
         object_id = obj.get("id")
@@ -521,16 +536,20 @@ def export_scene(scene: dict[str, Any], destination: Path) -> dict[str, int]:
     for obj in objects:
         kind = obj["type"]
         vertices, normals, indices = _geometry(kind, obj.get("parameters"))
-        transform = obj.get("transform") if isinstance(obj.get("transform"), dict) else {}
-        position = _vector(transform.get("position"), (0,0,0), "position", -100000, 100000)
-        rotation = _vector(transform.get("rotation"), (0,0,0), "rotation", -360000, 360000)
+        transform = obj.get("transform")
+        if not isinstance(transform, dict):
+            raise ValueError(f"Object {name} has an invalid transform")
+        position = _vector(transform.get("position", (0,0,0)), (0,0,0), "position", -100000, 100000)
+        rotation = _vector(transform.get("rotation", (0,0,0)), (0,0,0), "rotation", -360000, 360000)
         scale = _vector(obj.get("scale", [1,1,1]), (1,1,1), "scale", 0.001, 100, absolute=True)
-        material = obj.get("material", {})
-        if not isinstance(material, dict):
+        material = obj.get("material")
+        if material is None:
             material = {}
+        if not isinstance(material, dict):
+            raise ValueError(f"Object {name} has an invalid material")
         color = material.get("base_color", [0.65,0.72,0.82,1.0])
         if not isinstance(color, (list, tuple)) or len(color) not in (3,4):
-            color = [0.65,0.72,0.82,1.0]
+            raise ValueError(f"Object {name} has an invalid material color")
         channels = []
         for channel in color:
             if isinstance(channel, bool):
@@ -539,9 +558,9 @@ def export_scene(scene: dict[str, Any], destination: Path) -> dict[str, int]:
                 channel = float(channel)
             except (TypeError, ValueError, OverflowError):
                 raise ValueError("Invalid material color")
-            if not math.isfinite(channel):
+            if not math.isfinite(channel) or not 0.0 <= channel <= 1.0:
                 raise ValueError("Invalid material color")
-            channels.append(max(0.0, min(1.0, channel)))
+            channels.append(channel)
         if len(channels) == 3:
             channels.append(1.0)
         roughness = material.get("roughness", 0.7)
@@ -551,9 +570,8 @@ def export_scene(scene: dict[str, Any], destination: Path) -> dict[str, int]:
             roughness = float(roughness)
         except (TypeError, ValueError, OverflowError):
             raise ValueError("Invalid material roughness")
-        if not math.isfinite(roughness):
+        if not math.isfinite(roughness) or not 0.0 <= roughness <= 1.0:
             raise ValueError("Invalid material roughness")
-        roughness = max(0.0, min(1.0, roughness))
 
         pos_data = struct.pack("<%sf" % (len(vertices)*3), *(v for point in vertices for v in point))
         norm_data = struct.pack("<%sf" % (len(normals)*3), *(v for point in normals for v in point))

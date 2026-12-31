@@ -115,3 +115,46 @@ are complete and verified.
 - GLB validation is structural only; visual appearance/rendering is not verified in tests (no renderer telemetry).
 - Character Forge projects still have no editable scene snapshot; reopen falls back to GLB preview.
 - No known technical blockers. Pre-existing user changes (`app/build.gradle.kts`, untracked `.kotlin/`) preserved.
+
+## Fifth Pass Hardening (Checkpoint)
+
+### Fixed Defects
+
+- **Planner regression test repaired**: the new room-phrase/many-objects test had accidentally inherited multi-storey assertions referencing out-of-scope `result`/`tmp_path`; those assertions are back inside `test_planner_house_precedence_and_multi_storey_partitions()`.
+- **Region assembly serialized and transactional**: `POST /api/v1/swarm/regions/assemble` now acquires `_SCENE_OPERATION_LOCK` for the full validate/read/export/catalog-save sequence, exports to a unique staging file, runs `validate_glb`, replaces the destination with a backup, and restores/removes the artifact if export, validation, or catalog save fails.
+- **Scene mutation locking**: agent-chat/build workflows, scene reads, project open, direct edits, GLB/OBJ exports, and region builds share `_SCENE_OPERATION_LOCK`; async workflows also use an event-loop-local `asyncio.Lock` before acquiring the cross-thread semaphore.
+- **Region build rollback**: `swarm_build_region` runs `operation_batch` + progress transition inside one `SPATIAL.transaction`; a rejected progress update (for example, region already `complete`) returns HTTP 409 and commits no geometry.
+- **Strict engine/export validation**: explicit `null` position/rotation/scale vectors are rejected, duplicate rejects malformed transforms, blank/control-character names are rejected, `rename`/`set_parent` require explicit fields, material colors normalize to RGBA, and `export_scene` rejects malformed objects/transforms/materials instead of dropping or defaulting them.
+- **Project catalog integrity**: strict project-ID regex rejects control characters, embedded NUL, separators, leading punctuation, and >128-character IDs; scene/catalog temp files use UUID names; trimming past 100 projects removes dropped projects' scene snapshot files.
+- **API field propagation**: `/api/v1/spatial/operations` preserves explicit `null` values for `name`, `type`, `object_id`, `parent`, and `scale` so validation rejects them rather than silently dropping fields; `parent` and top-level `scale` now propagate to the engine.
+- **Construction region containment**: multi-region Swarm builds compute region groups only across true gaps in rotated world AABBs, acquire one batch of leases shifted away from unrelated origin leases, and translate created object coordinates by the same offset so every object stays inside its leased region.
+- **Android editor guards**: scene operations, undo/redo, delete, build, and project open are mutually guarded by `busy`/`openingProjectId`; GLB fallback on project open now occurs only for HTTP 409 (missing editable scene), while other reopen failures surface directly.
+- **Artifact integrity**: project artifact download verifies both size and SHA-256; edits/assembly use staging files so failures do not leave partial artifacts.
+
+### Regression Coverage Added / Updated
+
+- `tests/test_universal_forge.py`: repaired planner test placement; added small/large house sizing, plural/multiple room phrases, 48-object `many_objects` preset, and unsupported irregular-building/lab-customization rejections (19 tests).
+- `tests/test_spatial.py`: explicit null vectors, malformed duplicate transforms, explicit/omitted object names, blank/control names, material RGBA normalization, explicit `set_parent` field, malformed export matrix, and transaction rollback when final disk save fails (43 tests).
+- `tests/test_worker.py`: unsafe project IDs + catalog trim cleanup, API `parent`/`scale` propagation and explicit-null rejection, concurrent GLB export + malformed GLB/OBJ route rejection, snapshot-save failure rollback, multi-region lease offset containment, and serialized region assembly with artifact cleanup/restore on catalog failure (125 tests).
+
+### Verification (Final)
+
+- `cd worker && PYTHONPATH="/data/user/0/ai.antigem/files/usr/tmp/jarvis-test-site:." python3 -m pytest -q` -> `187 passed, 204 warnings` (two full runs: 16.85s, 20.24s)
+  - `tests/test_universal_forge.py`: 19 tests
+  - `tests/test_spatial.py`: 43 tests
+  - `tests/test_worker.py`: 125 tests
+- `cd worker && python3 -m compileall -q jarvis_worker` -> exit 0
+- `git diff --check` -> exit 0
+- Android debug build:
+  `ANDROID_HOME=/data/user/0/ai.antigem/files/home/android-sdk /data/user/0/ai.antigem/files/usr/tmp/gradle-8.11.1-dist/gradle-8.11.1/bin/gradle --no-daemon :app:assembleDebug`
+  -> `BUILD SUCCESSFUL in 1m 20s` (4 executed, 31 up-to-date)
+  - APK: `app/build/outputs/apk/debug/app-debug.apk` (50,037,483 bytes, built 00:07 after the 23:58 Kotlin edit).
+
+### Remaining Limits
+
+- Android build remains a single synchronous request with status text only; no progress polling, cancel, or retry endpoint/control.
+- Optimistic locking is opt-in (`scene_version`/`If-Match`); clients omitting them still use last-write-wins on the shared active scene.
+- GLB validation is structural only; textures/metallic materials and an external GLB/glTF mesh import pipeline are not implemented.
+- Character Forge projects still use GLB preview fallback instead of editable scene snapshots.
+- Full Android UI flow was compiled and packaged, not manually exercised on a device/emulator.
+- No known technical blockers. Pre-existing user changes (`app/build.gradle.kts`, untracked `.kotlin/`) preserved.

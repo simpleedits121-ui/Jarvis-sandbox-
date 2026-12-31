@@ -1,5 +1,5 @@
 from __future__ import annotations
-import json, math, time, uuid, copy
+import json, math, re, time, uuid, copy
 from functools import wraps
 from threading import RLock
 
@@ -18,8 +18,6 @@ ALLOWED={"cube","sphere","cylinder","capsule","plane"}
 MAX_SCENE_OBJECTS = 512
 
 def _finite_vector(value, default, label, lower, upper, absolute=False):
-    if value is None:
-        value = default
     if not isinstance(value, (list, tuple)) or len(value) != 3:
         raise ValueError(f"Invalid {label}: expected three numbers")
     result = []
@@ -36,6 +34,26 @@ def _finite_vector(value, default, label, lower, upper, absolute=False):
             number = abs(number)
         result.append(max(lower, min(upper, number)))
     return result
+
+
+def _object_name(value: Any, default: str | None = None) -> str:
+    if value is None and default is not None:
+        value = default
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Object name cannot be empty")
+    if any(ord(character) < 32 or ord(character) == 127 for character in value):
+        raise ValueError("Object name cannot contain control characters")
+    name = value.strip()[:64]
+    if not name:
+        raise ValueError("Object name cannot be empty")
+    return name
+
+
+def _validate_scene_project_id(project_id: Any) -> str:
+    if (not isinstance(project_id, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", project_id)):
+        raise ValueError("Invalid project ID for scene activation")
+    return project_id
 
 class SpatialEngine:
     """Local editable scene graph and bounded construction-worker runtime."""
@@ -78,10 +96,7 @@ class SpatialEngine:
     @_serialized
     def activate_project_scene(self, project_id: str, scene: dict[str, Any]) -> dict[str, Any]:
         """Atomically replace the active editable scene with a validated project snapshot."""
-        if (not isinstance(project_id, str) or not project_id
-                or project_id in (".", "..") or "/" in project_id or "\\" in project_id
-                or Path(project_id).name != project_id):
-            raise ValueError("Invalid project ID for scene activation")
+        project_id = _validate_scene_project_id(project_id)
         if not isinstance(scene, dict) or not isinstance(scene.get("objects"), list):
             raise ValueError("Invalid project scene snapshot")
         raw_objects = scene["objects"]
@@ -105,13 +120,13 @@ class SpatialEngine:
                 transform = {}
             transform = dict(transform)
             transform["position"] = _finite_vector(
-                transform.get("position"), [0, 0, 0], "position", -100000, 100000)
+                transform.get("position", [0, 0, 0]), [0, 0, 0], "position", -100000, 100000)
             transform["rotation"] = _finite_vector(
-                transform.get("rotation"), [0, 0, 0], "rotation", -360000, 360000)
+                transform.get("rotation", [0, 0, 0]), [0, 0, 0], "rotation", -360000, 360000)
             obj["transform"] = transform
             obj["scale"] = _finite_vector(
-                obj.get("scale"), [1, 1, 1], "scale", 0.001, 100, absolute=True)
-            obj["name"] = str(obj.get("name") or "Object")[:64]
+                obj.get("scale", [1, 1, 1]), [1, 1, 1], "scale", 0.001, 100, absolute=True)
+            obj["name"] = _object_name(obj.get("name"))
             material = obj.get("material") if isinstance(obj.get("material"), dict) else {}
             color = material.get("base_color", [0.65, 0.72, 0.82, 1.0])
             if not isinstance(color, (list, tuple)) or len(color) not in (3, 4):
@@ -194,11 +209,19 @@ class SpatialEngine:
             self.log=before_log
             self._defer_save -= 1
             if self._defer_save == 0:
-                self._save()
+                try:
+                    self._save()
+                except Exception:
+                    pass
             raise
         self._defer_save -= 1
         if self._defer_save == 0:
-            self._save()
+            try:
+                self._save()
+            except Exception:
+                self.scene=before_scene
+                self.log=before_log
+                raise
         return result
     @_serialized
     def checkpoint(self) -> dict[str, Any]:
@@ -274,9 +297,9 @@ class SpatialEngine:
             transform=op.get("transform",{})
             if not isinstance(transform,dict):
                 raise ValueError("Invalid transform")
-            position=_finite_vector(transform.get("position"),[0,0,0],"position",-100000,100000)
+            position=_finite_vector(transform.get("position",[0,0,0]),[0,0,0],"position",-100000,100000)
             parent=self._validated_parent(op.get("parent"))
-            obj={"id":str(uuid.uuid4()),"name":str(op.get("name","TerrainChunk"))[:64],
+            obj={"id":str(uuid.uuid4()),"name":_object_name(op["name"]) if "name" in op else "TerrainChunk",
                  "type":"terrain_chunk","transform":{"position":position,"rotation":[0,0,0]},
                  "scale":[1,1,1],"parameters":{"width":float(width),"depth":float(depth),
                  "amplitude":float(amplitude),"resolution":resolution,"seed":seed,
@@ -296,7 +319,7 @@ class SpatialEngine:
         if kind=="create_primitive":
             typ=op.get("type","")
             if typ not in ALLOWED: raise ValueError("Unsupported primitive")
-            name=str(op.get("name","Object"))[:64]
+            name=_object_name(op["name"]) if "name" in op else "Object"
             params=op.get("parameters",{})
             if not isinstance(params, dict):
                 raise ValueError("Invalid parameters")
@@ -306,8 +329,8 @@ class SpatialEngine:
             if not isinstance(transform, dict):
                 raise ValueError("Invalid transform")
             transform={
-                "position":_finite_vector(transform.get("position"),[0,0,0],"position",-100000,100000),
-                "rotation":_finite_vector(transform.get("rotation"),[0,0,0],"rotation",-360000,360000),
+                "position":_finite_vector(transform.get("position",[0,0,0]),[0,0,0],"position",-100000,100000),
+                "rotation":_finite_vector(transform.get("rotation",[0,0,0]),[0,0,0],"rotation",-360000,360000),
             }
             parent=self._validated_parent(op.get("parent"))
             obj={"id":str(uuid.uuid4()),"name":name,"type":typ,
@@ -330,16 +353,23 @@ class SpatialEngine:
                 raise ValueError(f"Scene object limit reached ({MAX_SCENE_OBJECTS})")
             clone=copy.deepcopy(src)
             clone["id"]=str(uuid.uuid4())
-            clone["name"]=str(op.get("name") or f"{str(src.get('name','Object'))[:56]} Copy")[:64]
-            tr=op.get("transform")
-            if isinstance(tr, dict) and tr:
-                base_transform=clone.get("transform") if isinstance(clone.get("transform"),dict) else {}
-                base_transform=copy.deepcopy(base_transform)
-                if "position" in tr:
-                    base_transform["position"]=_finite_vector(tr["position"],[0,0,0],"position",-100000,100000)
-                if "rotation" in tr:
-                    base_transform["rotation"]=_finite_vector(tr["rotation"],[0,0,0],"rotation",-360000,360000)
-                clone["transform"]=base_transform
+            if "name" in op:
+                clone["name"]=_object_name(op.get("name"))
+            else:
+                base_name=_object_name(src.get("name")) if isinstance(src.get("name"), str) else "Object"
+                clone["name"]=_object_name(f"{base_name[:55]} Copy")
+            if "transform" in op:
+                tr=op.get("transform")
+                if not isinstance(tr, dict):
+                    raise ValueError("Invalid transform")
+                if tr:
+                    base_transform=clone.get("transform") if isinstance(clone.get("transform"),dict) else {}
+                    base_transform=copy.deepcopy(base_transform)
+                    if "position" in tr:
+                        base_transform["position"]=_finite_vector(tr["position"],[0,0,0],"position",-100000,100000)
+                    if "rotation" in tr:
+                        base_transform["rotation"]=_finite_vector(tr["rotation"],[0,0,0],"rotation",-360000,360000)
+                    clone["transform"]=base_transform
             if "scale" in op:
                 clone["scale"]=_finite_vector(op.get("scale"),[1,1,1],"scale",0.001,100,absolute=True)
             worker=op.get("worker","builder")
@@ -351,6 +381,8 @@ class SpatialEngine:
             oid=op.get("object_id")
             obj=next((x for x in self.scene["objects"] if isinstance(x, dict) and x.get("id")==oid),None)
             if not obj: raise ValueError("Object not found")
+            if "parent" not in op:
+                raise ValueError("Parent reference is required for set_parent")
             parent=self._validated_parent(op.get("parent"),child_id=obj.get("id"))
             obj["parent"]=parent
             worker=op.get("worker","builder")
@@ -406,8 +438,10 @@ class SpatialEngine:
                     raise ValueError("Invalid roughness: expected a finite number")
                 if not math.isfinite(roughness):
                     raise ValueError("Invalid roughness: expected a finite number")
+                if len(validated_color) == 3:
+                    validated_color.append(1.0)
                 obj["material"]={"base_color":validated_color,"roughness":max(0.0,min(1.0,roughness))}
-            elif kind=="rename": obj["name"]=str(op.get("name","Object"))[:64]
+            elif kind=="rename": obj["name"]=_object_name(op.get("name"))
             else:
                 removed_id=obj.get("id")
                 self.scene["objects"].remove(obj)
@@ -490,9 +524,17 @@ class SpatialEngine:
             self.log = before_log
             self._defer_save -= 1
             if self._defer_save == 0:
-                self._save()
+                try:
+                    self._save()
+                except Exception:
+                    pass
             raise
         self._defer_save -= 1
         if self._defer_save == 0:
-            self._save()
+            try:
+                self._save()
+            except Exception:
+                self.scene = before_scene
+                self.log = before_log
+                raise
         return created

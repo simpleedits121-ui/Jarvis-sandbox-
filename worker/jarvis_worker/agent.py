@@ -61,14 +61,19 @@ HOUSE_MATERIAL_STYLES = {
 
 
 def _house_dimension_scale(description: str) -> tuple[float, float]:
-    """Parse an explicit width-by-depth footprint for house presets."""
+    """Parse an explicit width-by-depth footprint or size adjective for house presets."""
+    lower = description.lower()
     match = re.search(r"(\d+(?:\.\d+)?)\s*(?:m|meters?)?\s*(?:x|×|by)\s*(\d+(?:\.\d+)?)", description)
-    if not match:
-        return 1.0, 1.0
-    width, depth = float(match.group(1)), float(match.group(2))
-    if not (2.0 <= width <= 20.0 and 2.0 <= depth <= 20.0):
-        raise ValueError("House footprint must be between 2 and 20 meters on each side")
-    return width / 8.0, depth / 6.0
+    if match:
+        width, depth = float(match.group(1)), float(match.group(2))
+        if not (2.0 <= width <= 20.0 and 2.0 <= depth <= 20.0):
+            raise ValueError("House footprint must be between 2 and 20 meters on each side")
+        return width / 8.0, depth / 6.0
+    if re.search(r"\b(small|compact|tiny|little)\b", lower):
+        return 0.75, 0.75
+    if re.search(r"\b(large|big|spacious|huge|giant)\b", lower):
+        return 1.3, 1.3
+    return 1.0, 1.0
 
 
 def _adapt_house_specs(specs: list[tuple], description: str) -> list[tuple]:
@@ -81,10 +86,12 @@ def _adapt_house_specs(specs: list[tuple], description: str) -> list[tuple]:
         name, kind, position, size, color = spec[:5]
         rotation = spec[5] if len(spec) == 6 else [0, 0, 0]
         if style is not None:
-            if "Roof" in name or "Chimney" in name:
+            if "Roof" in name or "Chimney" in name or "GarageDoor" in name:
                 color = style[2]
-            elif "Wall" in name or "Gable" in name or "Foundation" in name or "Partition" in name:
-                color = style[0] if ("Ground" in name or "Left" in name or "Right" in name or "Partition" in name) else style[1]
+            elif ("Wall" in name or "Gable" in name or "Foundation" in name
+                  or "Partition" in name or "Garage" in name):
+                color = style[0] if ("Ground" in name or "Left" in name or "Right" in name
+                                     or "Partition" in name or "Garage" in name) else style[1]
             elif "Slab" in name:
                 color = style[2]
         position = [round(position[0] * sx, 4), position[1], round(position[2] * sz, 4)]
@@ -518,6 +525,22 @@ def _house_specs(floors: int, rooms: int, wood_color: list[float], metal_color: 
     return specs
 
 
+def _garage_specs(stone_color: list[float], wood_color: list[float], lower_color: list[float],
+                  roof_color: list[float], door_color: list[float]) -> list[tuple]:
+    """Attached single-storey garage extension for house presets."""
+    return [
+        ("GarageFoundation", "cube", [6.2, 0.05, 0], [4.2, 0.15, 5.2], stone_color),
+        ("GarageFloor", "plane", [6.2, 0.2, 0], [4.0, 0.1, 4.8], wood_color),
+        ("GarageBackWall", "cube", [6.2, 1.8, -2.5], [4.0, 1.6, 0.1], lower_color),
+        ("GarageLeftWall", "cube", [4.25, 1.8, 0], [0.1, 1.6, 5.0], lower_color),
+        ("GarageRightWall", "cube", [8.15, 1.8, 0], [0.1, 1.6, 5.0], lower_color),
+        ("GarageFrontHeader", "cube", [6.2, 2.5, 2.5], [4.0, 0.2, 0.1], lower_color),
+        ("GarageDoor", "cube", [6.2, 1.3, 2.56], [3.2, 1.3, 0.08], door_color),
+        ("GarageRoof", "cube", [6.2, 2.7, 0], [4.5, 0.12, 5.3], roof_color),
+        ("GarageLight", "cube", [6.2, 2.25, 2.58], [0.45, 0.08, 0.08], [0.98, 0.82, 0.42, 1.0]),
+    ]
+
+
 def _parse_simple_arrangement(lower: str) -> list[tuple] | None:
     """Deterministic custom primitive layouts described in plain language."""
     match = re.search(
@@ -718,7 +741,14 @@ def plan_spatial_scene(description: str, objects: Any = None) -> dict[str, Any]:
         floors = max(floors, 2)
     if house_requested and floors > MAX_STOREYS:
         raise ValueError(f"Buildings support 1 to {MAX_STOREYS} floors")
-    rooms = _parse_count(lower, "rooms?|bedrooms?") or 1
+    rooms = _parse_count(lower, "rooms?|bedrooms?")
+    if rooms is None:
+        if re.search(r"\b(multiple|several|many|numerous)\s+(?:rooms?|bedrooms?)\b", lower):
+            rooms = 3
+        elif re.search(r"\b(?:rooms|bedrooms)\b", lower):
+            rooms = 2
+        else:
+            rooms = 1
     if rooms > MAX_ROOMS:
         raise ValueError(f"Room layouts support 1 to {MAX_ROOMS} rooms")
 
@@ -727,6 +757,9 @@ def plan_spatial_scene(description: str, objects: Any = None) -> dict[str, Any]:
     # A house request always takes precedence over incidental room/furniture terms
     # (for example "house with a garage or bedroom") just as it did before multi-preset routing.
     if house_requested:
+        if re.search(r"\b(irregular|non[- ]?rectangular|l[- ]?shaped|u[- ]?shaped)\b", lower):
+            raise ValueError("Unsupported building shape: irregular, L-shaped and other "
+                             "non-rectangular layouts cannot be built procedurally")
         if floors >= 2:
             preset = "house_two_storey" if floors == 2 else f"house_{floors}_storey"
         else:
@@ -740,9 +773,16 @@ def plan_spatial_scene(description: str, objects: Any = None) -> dict[str, Any]:
         door_color = [0.36, 0.20, 0.10, 1.0] if preset == "house" else [0.32, 0.18, 0.10, 1.0]
         specs = _house_specs(max(1, floors), rooms, wood_color, metal_color, lower_color,
                              upper_color, roof_color, brick_color, glass_color, door_color, stone_color)
+        if re.search(r"\bgarages?\b", lower):
+            specs = specs + _garage_specs(stone_color, wood_color, lower_color,
+                                          roof_color, door_color)
         specs = _adapt_house_specs(specs, description)
     elif any(word in lower for word in ("lab", "laboratory", "science", "research")):
         preset = "laboratory"
+        if re.search(r"\bcustom\s+(?:lab\s+)?equipment\b|"
+                     r"\b(?:custom|speciali[sz]ed)\s+(?:apparatus|devices?|instruments?)\b", lower):
+            raise ValueError("Unsupported laboratory customization: custom equipment is not "
+                             "supported by the procedural laboratory preset")
         specs = [
             ("Floor", "plane", [0, 0, 0], [4, 0.1, 4], floor_color),
             ("BackWall", "cube", [0, 1.5, -3.6], [4, 1.5, 0.08], wall_color),
@@ -799,6 +839,23 @@ def plan_spatial_scene(description: str, objects: Any = None) -> dict[str, Any]:
             ("Storage", "cube", [-2.65, 1.0, -2.8], [0.5, 1.0, 0.4], wall_color),
             ("WorkLight", "cube", [0, 2.85, 0], [0.9, 0.04, 0.12], [0.95, 0.78, 0.42, 1]),
         ]
+    elif re.search(r"\b(many|lots of|numerous|dozens of|a lot of)\s+"
+                   r"(?:objects|primitives|items|props)\b", lower):
+        preset = "many_objects"
+        palette = [
+            [0.62, 0.42, 0.24, 1.0], [0.26, 0.52, 0.74, 1.0], [0.72, 0.36, 0.28, 1.0],
+            [0.36, 0.62, 0.42, 1.0], [0.66, 0.58, 0.36, 1.0], [0.44, 0.38, 0.68, 1.0],
+        ]
+        specs = []
+        for index in range(48):
+            column, row = index % 8, index // 8
+            kind = ("cube", "sphere", "cylinder")[index % 3]
+            size = [0.45, 0.45, 0.45] if kind != "cylinder" else [0.3, 0.45, 0.3]
+            specs.append((
+                f"ManyObject{index + 1:02d}", kind,
+                [round((column - 3.5) * 1.25, 4), 0.45, round((row - 2.5) * 1.25, 4)],
+                size, list(palette[index % len(palette)]),
+            ))
     else:
         preset = "studio"
         specs = [
@@ -967,16 +1024,15 @@ def build_spatial_scene(root: Path, name: str, description: str,
 
         region_id = None
         lease_id = None
+        offset_y = 0.0
         if swarm_runtime is not None:
             build_task_id = task_id or str(uuid.uuid4())
             region_id = f"scene/{build_task_id}"
             scheduled = None
             # Scene builds have no pre-existing world footprint. If another
             # unrelated logical region lease currently occupies the origin
-            # workspace, reserve an equivalent lease at a disjoint logical
-            # offset instead of failing the user's build. The engine objects
-            # keep their own real coordinates; this lease is ownership/lease
-            # bookkeeping for the swarm construction region.
+            # workspace, reserve an equivalent lease at a disjoint offset and
+            # translate the constructed geometry into that leased volume.
             for attempt in range(64):
                 shift = attempt * 1000.0
                 scheduled = swarm_runtime.schedule_regions(
@@ -990,6 +1046,7 @@ def build_spatial_scene(root: Path, name: str, description: str,
                     break
             if not scheduled or not scheduled.get("acquired"):
                 raise ValueError("Scene construction could not claim its spatial region")
+            offset_y = shift
             lease = scheduled["leases"][0]
             region_id = lease["region_id"]
             lease_id = lease["lease_id"]
@@ -1016,7 +1073,7 @@ def build_spatial_scene(root: Path, name: str, description: str,
             for spec in specs:
                 object_name = spec["name"]
                 kind = spec["type"]
-                position = spec["position"]
+                position = [spec["position"][0], spec["position"][1] + offset_y, spec["position"][2]]
                 size = spec["size"]
                 color = spec["color"]
                 rotation = spec.get("rotation", [0, 0, 0])

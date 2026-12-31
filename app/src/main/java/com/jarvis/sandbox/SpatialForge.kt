@@ -379,7 +379,7 @@ fun SpatialForgeScreen(
         onSuccess: ((JSONObject) -> Unit)? = null,
         onFailure: (() -> Unit)? = null
     ) {
-        if (busy) return
+        if (busy || openingProjectId != null) return
         busy = true
         val expectedVersion = sceneVersion
         val payload = JSONObject(body.toString())
@@ -416,7 +416,7 @@ fun SpatialForgeScreen(
     }
 
     fun replayHistory(entry: ForgeHistory, undo: Boolean) {
-        if (busy) return
+        if (busy || openingProjectId != null) return
         val body = if (undo) entry.inverse else entry.forward
         val message = if (undo) "Undid ${entry.label}" else "Redid ${entry.label}"
         runSceneOperation(
@@ -441,12 +441,14 @@ fun SpatialForgeScreen(
     }
 
     fun undo() {
+        if (busy || openingProjectId != null) return
         val entry = undoStack.lastOrNull() ?: return
         undoStack = undoStack.dropLast(1)
         replayHistory(entry, undo = true)
     }
 
     fun redo() {
+        if (busy || openingProjectId != null) return
         val entry = redoStack.lastOrNull() ?: return
         redoStack = redoStack.dropLast(1)
         replayHistory(entry, undo = false)
@@ -578,6 +580,7 @@ fun SpatialForgeScreen(
     }
 
     fun deleteSelected() {
+        if (busy || openingProjectId != null) return
         val id = selectedObjectId ?: return
         val body = JSONObject().put("operation", "delete").put("object_id", id)
         selectedObjectId = null
@@ -587,7 +590,7 @@ fun SpatialForgeScreen(
     }
 
     fun build() {
-        if (busy) return
+        if (busy || openingProjectId != null) return
         busy = true
         status = "Swarm construction workflow running..."
         thread {
@@ -628,7 +631,7 @@ fun SpatialForgeScreen(
     }
 
     fun openProject(project: ForgeProject) {
-        if (openingProjectId != null) return
+        if (busy || openingProjectId != null) return
         selectedProjectId = project.projectId
         openingProjectId = project.projectId
         status = "Opening ${project.projectId.take(16)}…"
@@ -654,8 +657,10 @@ fun SpatialForgeScreen(
                     openingProjectId = null
                 }.onFailure { openError ->
                     val filename = project.artifactFilename
-                    if (filename.isNullOrBlank()) {
-                        status = "Project reopen failed: ${openError.message ?: "no editable scene or GLB artifact"}"
+                    val openMessage = openError.message ?: "no editable scene or GLB artifact"
+                    val missingScene = openMessage.contains("HTTP 409")
+                    if (filename.isNullOrBlank() || !missingScene) {
+                        status = "Project reopen failed: $openMessage"
                         openingProjectId = null
                     } else {
                         status = "No editable scene snapshot; downloading ${filename}…"
@@ -792,7 +797,7 @@ fun SpatialForgeScreen(
                         modifier = Modifier.fillMaxWidth(), label = { Text("Construction objective") }, maxLines = 2
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Button(onClick = { build() }, enabled = !busy && goal.length >= 3, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                        Button(onClick = { build() }, enabled = !busy && openingProjectId == null && goal.length >= 3, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                             Icon(Icons.Default.RocketLaunch, null, Modifier.size(15.dp)); Spacer(Modifier.width(5.dp)); Text("Build", fontSize = 11.sp)
                         }
                         OutlinedButton(
@@ -1006,7 +1011,7 @@ fun SpatialForgeScreen(
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Button(
                                     onClick = { openProject(project) },
-                                    enabled = (project.hasScene || !filename.isNullOrBlank()) && openingProjectId == null,
+                                    enabled = (project.hasScene || !filename.isNullOrBlank()) && !busy && openingProjectId == null,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                 ) {
                                     if (isOpening) {

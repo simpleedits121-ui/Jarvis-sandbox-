@@ -309,8 +309,9 @@ def test_planner_house_precedence_and_multi_storey_partitions(tmp_path):
     assert house["preset"] == "house"
     assert house["floors"] == 1 and house["rooms"] == 3
     names = [spec["name"] for spec in house["specs"]]
-    assert len(names) == 27
-    assert "Garage" not in " ".join(names) and "Workbench" not in names
+    assert len(names) == 36
+    assert any(name.startswith("Garage") for name in names)
+    assert "GarageDoor" in names and "Workbench" not in names
     assert "RoomPartition1Back" in names
     assert "RoomPartition2Front" in names
 
@@ -338,9 +339,46 @@ def test_planner_house_precedence_and_multi_storey_partitions(tmp_path):
     labels = [obj["name"] for obj in result["scene_snapshot"]["objects"]]
     assert len(labels) == result["created_objects"]
     assert any("Level1" in label for label in labels) and any("Upper" in label for label in labels)
+
+    garage = build_spatial_scene(
+        tmp_path / "garage", "GarageHouse", "Build a house with a garage", SpatialEngine(tmp_path / "garage")
+    )
+    assert garage["preset"] == "house"
+    garage_names = [obj["name"] for obj in garage["scene_snapshot"]["objects"]]
+    assert len(garage_names) == garage["created_objects"] == 32
+    assert any(name.endswith("_GarageDoor") for name in garage_names)
+    assert len(_glb_document(tmp_path / "garage" / garage["glb_path"])["nodes"]) == 32
     assert max(obj["transform"]["position"][1] for obj in result["scene_snapshot"]["objects"]) > 8.0
     doc = _glb_document(tmp_path / result["glb_path"])
     assert len(doc["nodes"]) == result["created_objects"]
+
+
+def test_planner_variants_room_phrases_many_objects_and_unsupported_customizations():
+    from jarvis_worker.agent import plan_spatial_scene
+
+    small = plan_spatial_scene("small house")
+    normal = plan_spatial_scene("house")
+    large = plan_spatial_scene("large house")
+    assert small["preset"] == normal["preset"] == large["preset"] == "house"
+    def foundation_size(planned):
+        return next(spec["size"] for spec in planned["specs"] if spec["name"] == "Foundation")
+    assert foundation_size(small)[0] < foundation_size(normal)[0] < foundation_size(large)[0]
+    assert foundation_size(small)[2] < foundation_size(normal)[2] < foundation_size(large)[2]
+
+    for phrase in ("house with multiple rooms", "house with several bedrooms"):
+        planned = plan_spatial_scene(phrase)
+        assert planned["preset"] == "house" and planned["rooms"] == 3
+
+    many = plan_spatial_scene("scene containing many objects")
+    assert many["preset"] == "many_objects"
+    assert len(many["specs"]) == 48
+    assert len({spec["name"] for spec in many["specs"]}) == 48
+
+    for shape in ("Build an irregular building", "L-shaped house"):
+        with pytest.raises(ValueError, match="Unsupported building shape"):
+            plan_spatial_scene(shape)
+    with pytest.raises(ValueError, match="custom equipment"):
+        plan_spatial_scene("laboratory with custom equipment")
 
 
 def test_planner_natural_language_arrangements_round_trip(tmp_path):

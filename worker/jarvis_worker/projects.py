@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -11,11 +13,11 @@ from typing import Any
 _PROJECT_LOCK = threading.RLock()
 
 
+_PROJECT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+
 def _validate_project_id(project_id: Any) -> str:
-    if (not isinstance(project_id, str) or not project_id
-            or project_id in (".", "..")
-            or "/" in project_id or "\\" in project_id
-            or Path(project_id).name != project_id):
+    if not isinstance(project_id, str) or not _PROJECT_ID_RE.fullmatch(project_id):
         raise ValueError("Invalid project ID")
     return project_id
 
@@ -51,7 +53,7 @@ class ProjectCatalog:
         target = self._scene_path(safe_id)
         with self._lock:
             self.root.mkdir(parents=True, exist_ok=True)
-            temporary = self.root / f".{safe_id}.scene.{threading.get_ident()}.tmp"
+            temporary = self.root / f".{safe_id}.scene.{uuid.uuid4().hex}.tmp"
             try:
                 temporary.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
                 temporary.replace(target)
@@ -108,11 +110,24 @@ class ProjectCatalog:
             saved = {**project, "version": max(0, previous_version) + 1}
             rows = [row for row in rows if row.get("project_id") != project_id]
             rows.append(saved)
+            retained = rows[-100:]
+            dropped_ids = {
+                row.get("project_id") for row in rows[:-100]
+                if isinstance(row, dict) and isinstance(row.get("project_id"), str)
+            }
             self.root.mkdir(parents=True, exist_ok=True)
-            temporary = self.path.with_name(f".catalog.{threading.get_ident()}.tmp")
-            temporary.write_text(json.dumps({"version": 1, "projects": rows[-100:]},
-                                            indent=2, ensure_ascii=False), encoding="utf-8")
-            temporary.replace(self.path)
+            temporary = self.path.with_name(f".catalog.{uuid.uuid4().hex}.tmp")
+            try:
+                temporary.write_text(json.dumps({"version": 1, "projects": retained},
+                                                indent=2, ensure_ascii=False), encoding="utf-8")
+                temporary.replace(self.path)
+            finally:
+                temporary.unlink(missing_ok=True)
+            for dropped_id in dropped_ids:
+                try:
+                    self.delete_scene(dropped_id)
+                except (OSError, ValueError):
+                    pass
             return saved
 
     def get(self, project_id: str) -> dict[str, Any] | None:

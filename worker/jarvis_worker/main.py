@@ -12,6 +12,7 @@ import shutil
 import time
 import threading
 import uuid
+import weakref
 from uuid import UUID
 from pathlib import Path
 from typing import Any
@@ -77,6 +78,30 @@ LLM_API_KEY = os.environ.get("JARVIS_LLM_API_KEY", "")
 LLM_MODEL = os.environ.get("JARVIS_LLM_MODEL", "")
 
 app = FastAPI(title="JARVIS Sandbox Worker", version="0.4.0")
+
+# Construction workflows mutate several scene/PROJECTS/SWARM records across steps.
+# The threading lock serializes async workflows with sync HTTP routes; the
+# per-event-loop asyncio lock keeps concurrent workflow coroutines from racing
+# before they acquire that shared lock.
+# Semaphore rather than RLock: the async workflow acquires from an executor
+# thread and releases from the event-loop thread after awaiting the workflow.
+_SCENE_OPERATION_LOCK = threading.Semaphore(1)
+_SCENE_WORKFLOW_LOCKS = weakref.WeakKeyDictionary()
+_SCENE_WORKFLOW_LOCKS_GUARD = threading.Lock()
+
+
+class _RegionProgressRejected(RuntimeError):
+    pass
+
+
+def _scene_workflow_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    with _SCENE_WORKFLOW_LOCKS_GUARD:
+        lock = _SCENE_WORKFLOW_LOCKS.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            _SCENE_WORKFLOW_LOCKS[loop] = lock
+        return lock
 RATE_LIMITS = {
     ("POST", "/api/v1/agent/chat"): (10, 60),
     ("POST", "/api/v1/agent/tasks"): (20, 60),
@@ -555,6 +580,18 @@ def _blocked_swarm_detail(task: dict[str, Any] | None) -> str | None:
 
 
 async def _run_agent_chat_workflow(req: AgentChatRequest, force_scene: bool = False) -> dict[str, Any]:
+    """Serialize construction workflows and all direct scene edit routes."""
+    async with _scene_workflow_lock():
+        # Semaphore release is not thread-owned, so it can be safely released
+        # from the event loop after all awaited workflow work completes.
+        _SCENE_OPERATION_LOCK.acquire()
+        try:
+            return await _run_agent_chat_workflow_locked(req, force_scene)
+        finally:
+            _SCENE_OPERATION_LOCK.release()
+
+
+async def _run_agent_chat_workflow_locked(req: AgentChatRequest, force_scene: bool = False) -> dict[str, Any]:
     """Construction workflow shared by Agent Chat and Spatial Forge Build.
 
     The language step produces a structured construction plan (never geometry).
@@ -862,23 +899,24 @@ def get_project_scene(project_id: str, authorization: str | None = Header(defaul
 @app.post("/api/v1/projects/{project_id}/open")
 def open_project_scene(project_id: str, authorization: str | None = Header(default=None)):
     auth(authorization)
-    project = PROJECTS.get(project_id)
-    if not project:
-        raise HTTPException(404, "Project not found.")
-    scene = PROJECTS.get_scene(project_id)
-    if scene is None:
-        raise HTTPException(409, "Project has no editable scene snapshot; use GLB preview.")
-    try:
-        SPATIAL.activate_project_scene(project_id, scene)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc))
-    return {
-        "ok": True,
-        "project_id": project_id,
-        "project": project,
-        "snapshot": SPATIAL.snapshot(),
-        "object_count": len(scene.get("objects", [])),
-    }
+    with _SCENE_OPERATION_LOCK:
+        project = PROJECTS.get(project_id)
+        if not project:
+            raise HTTPException(404, "Project not found.")
+        scene = PROJECTS.get_scene(project_id)
+        if scene is None:
+            raise HTTPException(409, "Project has no editable scene snapshot; use GLB preview.")
+        try:
+            SPATIAL.activate_project_scene(project_id, scene)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {
+            "ok": True,
+            "project_id": project_id,
+            "project": project,
+            "snapshot": SPATIAL.snapshot(),
+            "object_count": len(scene.get("objects", [])),
+        }
 
 @app.get("/api/v1/projects/{project_id}/artifact")
 def download_project_artifact(project_id: str, authorization: str | None = Header(default=None)):
@@ -1115,38 +1153,97 @@ async def _swarm_local_model_review(goal: str, reports: list[dict[str, str]]) ->
     return await asyncio.wait_for(call_model(base_url, model_id, "", messages), timeout=45.0)
 
 
-def _scene_plan_regions(plan: dict[str, Any]) -> tuple[dict[str, Any], list[int], int, int, list[int]]:
-    """Compute a deterministic spatial partition for a construction plan."""
+def _scene_plan_regions(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    """Group plan components into spatially disjoint leased construction regions.
+
+    Primitive dimensions are stored as engine scale (half-extents), and rotations
+    are applied when computing world AABBs. Groups are only split at true gaps
+    along one axis so no object can cross out of the region that owns it.
+    """
     specs = plan.get("specs") or []
-    xs: list[float] = []
-    ys: list[float] = []
-    zs: list[float] = []
-    for spec in specs:
+    if not isinstance(specs, list) or not specs:
+        raise ValueError("Spatial construction plan contains no components")
+    pad = 0.1
+    boxes: list[tuple[list[float], list[float]]] = []
+    for index, spec in enumerate(specs):
+        if not isinstance(spec, dict):
+            raise ValueError(f"Construction component {index} is invalid")
         position = spec.get("position", [0, 0, 0])
         size = spec.get("size", [0.5, 0.5, 0.5])
-        half = [abs(float(size[axis])) / 2.0 for axis in range(3)]
-        xs.extend([float(position[0]) - half[0], float(position[0]) + half[0]])
-        ys.extend([float(position[1]) - half[1], float(position[1]) + half[1]])
-        zs.extend([float(position[2]) - half[2], float(position[2]) + half[2]])
-    bounds = {
-        "min": [min(xs) - 1.0, min(ys) - 0.5, min(zs) - 1.0],
-        "max": [max(xs) + 1.0, max(ys) + 0.5, max(zs) + 1.0],
-    }
+        rotation = spec.get("rotation", [0, 0, 0])
+        if (not isinstance(position, (list, tuple)) or len(position) != 3
+                or not isinstance(size, (list, tuple)) or len(size) != 3
+                or not isinstance(rotation, (list, tuple)) or len(rotation) != 3):
+            raise ValueError(f"Construction component {index} has invalid geometry vectors")
+        try:
+            position = [float(value) for value in position]
+            size = [abs(float(value)) for value in size]
+            rotation = [float(value) for value in rotation]
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError(f"Construction component {index} has invalid geometry vectors")
+        if not all(math.isfinite(value) for value in (*position, *size, *rotation)):
+            raise ValueError(f"Construction component {index} has non-finite geometry values")
+        qx, qy, qz, qw = spatial_quaternion(rotation)
+        matrix = (
+            (1 - 2 * (qy*qy + qz*qz), 2 * (qx*qy - qz*qw), 2 * (qx*qz + qy*qw)),
+            (2 * (qx*qy + qz*qw), 1 - 2 * (qx*qx + qz*qz), 2 * (qy*qz - qx*qw)),
+            (2 * (qx*qz - qy*qw), 2 * (qy*qz + qx*qw), 1 - 2 * (qx*qx + qy*qy)),
+        )
+        extent = [sum(abs(matrix[axis][component]) * size[component] for component in range(3))
+                  for axis in range(3)]
+        boxes.append((
+            [position[axis] - extent[axis] for axis in range(3)],
+            [position[axis] + extent[axis] for axis in range(3)],
+        ))
+    target_chunks = min(4, max(1, math.ceil(len(specs) / 12.0)))
+    global_extents = [
+        max(box[1][axis] for box in boxes) - min(box[0][axis] for box in boxes)
+        for axis in range(3)
+    ]
+    best: tuple[tuple[float, float, int], int, list[int], list[int]] | None = None
     for axis in range(3):
-        if bounds["max"][axis] - bounds["min"][axis] < 0.5:
-            bounds["max"][axis] = bounds["min"][axis] + 0.5
-    chunks = min(4, max(1, math.ceil(len(specs) / 12.0)))
-    extents = [bounds["max"][axis] - bounds["min"][axis] for axis in range(3)]
-    axis = max(range(3), key=lambda index: (extents[index], index)) if chunks > 1 else 2
-    divisions = [1, 1, 1]
-    divisions[axis] = chunks
-    low, high = bounds["min"][axis], bounds["max"][axis]
-    indices: list[int] = []
-    for spec in specs:
-        position = spec.get("position", [0, 0, 0])
-        fraction = (float(position[axis]) - low) / (high - low) if high > low else 0.5
-        indices.append(min(chunks - 1, max(0, int(fraction * chunks))))
-    return bounds, divisions, axis, chunks, indices
+        order = sorted(range(len(specs)), key=lambda index: (
+            (boxes[index][0][axis] + boxes[index][1][axis]) / 2.0, index))
+        prefix_max: list[float] = []
+        running = float("-inf")
+        for index in order:
+            running = max(running, boxes[index][1][axis])
+            prefix_max.append(running)
+        suffix_min = [0.0] * len(order)
+        running = float("inf")
+        for position in range(len(order) - 1, -1, -1):
+            running = min(running, boxes[order[position]][0][axis])
+            suffix_min[position] = running
+        cuts = [cut for cut in range(1, len(order))
+                if prefix_max[cut - 1] + 2.0 * pad <= suffix_min[cut]]
+        allowed = min(len(cuts), target_chunks - 1)
+        selected: list[int] = []
+        for slot in range(allowed):
+            pick = round((slot + 1) * len(cuts) / (allowed + 1)) - 1
+            pick = max(0, min(len(cuts) - 1, pick))
+            while pick in selected and pick + 1 < len(cuts):
+                pick += 1
+            while pick in selected and pick > 0:
+                pick -= 1
+            if pick not in selected:
+                selected.append(pick)
+        boundaries = sorted(cuts[pick] for pick in selected)
+        score = (float(len(boundaries) + 1), global_extents[axis], -axis)
+        if best is None or score > best[0]:
+            best = (score, axis, order, boundaries)
+    assert best is not None
+    _score, axis, order, boundaries = best
+    groups: list[dict[str, Any]] = []
+    start = 0
+    for end in [*boundaries, len(order)]:
+        indices = order[start:end]
+        start = end
+        low = [min(boxes[index][0][dimension] for index in indices) - pad
+               for dimension in range(3)]
+        high = [max(boxes[index][1][dimension] for index in indices) + pad
+                for dimension in range(3)]
+        groups.append({"bounds": {"min": low, "max": high}, "indices": indices})
+    return groups
 
 
 def _execute_scene_plan_geometry(plan: dict[str, Any], task_id: str) -> str:
@@ -1154,33 +1251,42 @@ def _execute_scene_plan_geometry(plan: dict[str, Any], task_id: str) -> str:
     if not isinstance(specs, list) or not specs:
         raise RuntimeError("Construction plan contains no components")
     safe_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(plan.get("name") or "jarvis_scene")).strip("_")[:48] or "jarvis_scene"
-    bounds, divisions, _axis, chunks, indices = _scene_plan_regions(plan)
+    try:
+        groups = _scene_plan_regions(plan)
+    except ValueError as exc:
+        raise RuntimeError(f"Scene region planning failed: {exc}") from exc
+    chunks = len(groups)
     leases = None
+    offset_x = 0.0
     for attempt in range(64):
         shift = attempt * 5000.0
-        shifted = {
-            "min": [bounds["min"][0] + shift, bounds["min"][1], bounds["min"][2]],
-            "max": [bounds["max"][0] + shift, bounds["max"][1], bounds["max"][2]],
-        }
+        claims = []
+        for cell_index, group in enumerate(groups):
+            bounds = group["bounds"]
+            shifted = {
+                "min": [bounds["min"][0] + shift, bounds["min"][1], bounds["min"][2]],
+                "max": [bounds["max"][0] + shift, bounds["max"][1], bounds["max"][2]],
+            }
+            claims.append({
+                "agent_id": "geometry",
+                "region_id": f"scene/{task_id}/0/0/{cell_index}",
+                "bounds": shifted, "task_id": task_id, "ttl_seconds": 300,
+            })
         try:
-            partition = SWARM.partition_region(f"scene/{task_id}", shifted, divisions)
+            acquired = SWARM.acquire_region_batch(claims)
         except ValueError as exc:
             raise RuntimeError(f"Scene region partition failed: {exc}") from exc
-        claims = [{
-            "agent_id": "geometry", "region_id": cell["region_id"],
-            "bounds": cell["bounds"], "task_id": task_id, "ttl_seconds": 300,
-        } for cell in partition["regions"]]
-        acquired = SWARM.acquire_region_batch(claims)
         if acquired.get("acquired"):
             leases = acquired["leases"]
+            offset_x = shift
             break
         if acquired.get("reason") not in ("region_already_reserved", "batch_regions_overlap"):
             break
     if leases is None:
         raise RuntimeError("Scene construction could not claim independent spatial regions")
-    by_cell: dict[int, list[int]] = {index: [] for index in range(chunks)}
-    for spec_index, cell_index in enumerate(indices):
-        by_cell[cell_index].append(spec_index)
+    by_cell: dict[int, list[int]] = {
+        index: list(group["indices"]) for index, group in enumerate(groups)
+    }
     created: list[dict[str, Any] | None] = [None] * len(specs)
     region_rows: list[dict[str, Any]] = []
     failure: Exception | None = None
@@ -1208,11 +1314,13 @@ def _execute_scene_plan_geometry(plan: dict[str, Any], task_id: str) -> str:
                     kind = str(spec.get("type") or "cube")
                     size = list(spec.get("size") or [0.5, 0.5, 0.5])
                     parameters = {"radius": size} if kind == "sphere" else {"size": size}
+                    position = list(spec.get("position") or [0, 0, 0])
+                    position[0] = float(position[0]) + offset_x
                     obj = SPATIAL.operation({
                         "operation": "create_primitive", "type": kind,
                         "name": f"{safe_name}_{spec.get('name', f'Part_{spec_index + 1}')}"[:64],
                         "parameters": parameters,
-                        "transform": {"position": list(spec.get("position") or [0, 0, 0]),
+                        "transform": {"position": position,
                                       "rotation": list(spec.get("rotation") or [0, 0, 0])},
                         "region": region_id, "worker": "geometry",
                     })
@@ -1719,13 +1827,22 @@ def swarm_build_region(req: SwarmRegionBuildRequest,
         operation["worker"] = req.agent_id
         prepared.append(operation)
     try:
-        created = SPATIAL.operation_batch(prepared)
-        progress = SWARM.update_region_progress(
-            req.agent_id, req.region_id, req.lease_id, "building",
-            min(99, max(1, len(created) * 10)), req.note
-        )
+        def commit_region_build() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+            created = SPATIAL.operation_batch(prepared)
+            progress = SWARM.update_region_progress(
+                req.agent_id, req.region_id, req.lease_id, "building",
+                min(99, max(1, len(created) * 10)), req.note
+            )
+            if not progress.get("updated"):
+                raise _RegionProgressRejected(progress.get("reason") or "invalid_status_transition")
+            return created, progress
+
+        with _SCENE_OPERATION_LOCK:
+            created, progress = SPATIAL.transaction(commit_region_build)
         return {"ok": True, "region_id": req.region_id,
                 "created": len(created), "objects": created, "progress": progress}
+    except _RegionProgressRejected as exc:
+        raise HTTPException(409, f"Region progress update was rejected; no geometry was committed: {exc}")
     except KeyError:
         raise HTTPException(404, "Swarm agent not found.")
     except ValueError as exc:
@@ -1777,6 +1894,12 @@ def swarm_assemble_regions(req: SwarmRegionAssemblyRequest,
     auth(authorization)
     if len(set(req.region_ids)) != len(req.region_ids):
         raise HTTPException(400, "Region IDs must be unique.")
+    with _SCENE_OPERATION_LOCK:
+        return _assemble_regions_locked(req)
+
+
+def _assemble_regions_locked(req: SwarmRegionAssemblyRequest):
+    """Assemble under the scene lock so reads, export, and catalog save are atomic."""
     task = SWARM.get_task(req.task_id)
     if task is None:
         raise HTTPException(404, "Swarm task not found.")
@@ -1847,26 +1970,42 @@ def swarm_assemble_regions(req: SwarmRegionAssemblyRequest,
         raise HTTPException(400, "Task ID cannot produce a safe artifact filename.")
     filename = f"jarvis_region_assembly_{safe_task}.glb"
     destination = OUTPUTS / filename
+    staging = OUTPUTS / f".{filename}.{uuid.uuid4().hex}.tmp"
+    backup = OUTPUTS / f".{filename}.{uuid.uuid4().hex}.bak"
+    had_existing = destination.exists()
+    replaced = False
     try:
-        report = export_spatial_scene(scene, destination)
-        data = destination.read_bytes()
+        report = export_spatial_scene(scene, staging)
+        validate_glb(staging, expected_objects=len(objects))
+        data = staging.read_bytes()
         if (len(data) < 20 or data[:4] != b"glTF"
                 or int.from_bytes(data[4:8], "little") != 2
                 or int.from_bytes(data[8:12], "little") != len(data)
                 or report.get("objects") != len(objects)):
             raise ValueError("Assembly GLB structural validation failed")
-    except (OSError, ValueError) as exc:
-        raise HTTPException(500, f"Region assembly failed validation: {type(exc).__name__}")
-
-    artifact = {"filename": filename, "path": str(destination.relative_to(APP_ROOT)),
-                "size": destination.stat().st_size, "sha256": sha256_file(destination),
-                "object_count": len(objects), "region_ids": req.region_ids}
-    project = PROJECTS.save({
-        "project_id": req.task_id, "goal": task.get("goal", "Assemble spatial regions"),
-        "status": "completed", "reasoning_mode": "region_assembly",
-        "swarm_status": task.get("status", "unknown"), "artifact": artifact,
-        "validation_error": None, "created_at": int(time.time()),
-    })
+        artifact = {"filename": filename, "path": str(destination.relative_to(APP_ROOT)),
+                    "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                    "object_count": len(objects), "region_ids": req.region_ids}
+        if had_existing:
+            shutil.copy2(destination, backup)
+        staging.replace(destination)
+        replaced = True
+        project = PROJECTS.save({
+            "project_id": req.task_id, "goal": task.get("goal", "Assemble spatial regions"),
+            "status": "completed", "reasoning_mode": "region_assembly",
+            "swarm_status": task.get("status", "unknown"), "artifact": artifact,
+            "validation_error": None, "created_at": int(time.time()),
+        })
+    except Exception as exc:
+        if replaced:
+            if had_existing and backup.exists():
+                backup.replace(destination)
+            else:
+                destination.unlink(missing_ok=True)
+        raise HTTPException(500, f"Region assembly failed: {type(exc).__name__}: {exc}")
+    finally:
+        staging.unlink(missing_ok=True)
+        backup.unlink(missing_ok=True)
     SWARM.record_world_fact(
         "geometry", "artifact",
         f"Assembled {len(objects)} editable objects from {len(req.region_ids)} completed regions into {filename}; no mesh welding was performed.",
@@ -1988,6 +2127,8 @@ class SpatialOperationRequest(BaseModel):
     type: str | None = None
     name: str | None = None
     object_id: str | None = None
+    parent: Any = None
+    scale: Any = None
     parameters: dict[str, Any] = Field(default_factory=dict)
     transform: dict[str, Any] = Field(default_factory=dict)
     material: dict[str, Any] = Field(default_factory=dict)
@@ -2000,7 +2141,8 @@ SPATIAL = SpatialEngine(APP_ROOT)
 @app.get("/api/v1/spatial/scene")
 def spatial_scene(authorization: str | None = Header(default=None)):
     auth(authorization)
-    return SPATIAL.snapshot()
+    with _SCENE_OPERATION_LOCK:
+        return SPATIAL.snapshot()
 
 def _sync_active_project_scene(scene: dict[str, Any]) -> int | None:
     """Persist edits to snapshot, catalog metadata and the project's GLB artifact."""
@@ -2091,6 +2233,12 @@ def spatial_operation(req: SpatialOperationRequest,
                       authorization: str | None = Header(default=None)):
     auth(authorization)
     operation = model_data(req, exclude_none=True)
+    fields_set = getattr(req, "model_fields_set", None)
+    if fields_set is None:
+        fields_set = getattr(req, "__fields_set__", set())
+    for explicit_field in ("name", "type", "object_id", "parent", "scale"):
+        if explicit_field in fields_set:
+            operation[explicit_field] = getattr(req, explicit_field)
     expected_version = req.scene_version
     operation.pop("scene_version", None)
     header_version = _scene_version_precondition(if_match)
@@ -2118,7 +2266,8 @@ def spatial_operation(req: SpatialOperationRequest,
         }
 
     try:
-        return SPATIAL.transaction(apply_edit)
+        with _SCENE_OPERATION_LOCK:
+            return SPATIAL.transaction(apply_edit)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 
@@ -2149,27 +2298,69 @@ async def spatial_nano_build(req: NanoBuildRequest, authorization: str | None = 
 @app.get("/api/v1/spatial/export/glb")
 def spatial_export_glb(authorization: str | None = Header(default=None)):
     auth(authorization)
-    out = OUTPUTS / "jarvis_spatial_scene.glb"
-    try:
-        report = export_spatial_scene(SPATIAL.snapshot()["scene"], out)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc))
-    return FileResponse(out, filename=out.name, media_type="model/gltf-binary",
-                        headers={"X-Jarvis-Object-Count": str(report["objects"])})
+    with _SCENE_OPERATION_LOCK:
+        scene = SPATIAL.snapshot()["scene"]
+        out = OUTPUTS / f".jarvis_spatial_export_{uuid.uuid4().hex}.glb"
+        try:
+            report = export_spatial_scene(scene, out)
+            data = out.read_bytes()
+        except (ValueError, TypeError, KeyError, OSError) as exc:
+            raise HTTPException(400, f"Scene export failed: {exc}")
+        finally:
+            out.unlink(missing_ok=True)
+    return Response(
+        content=data, media_type="model/gltf-binary",
+        headers={"Content-Disposition": 'attachment; filename="jarvis_spatial_scene.glb"',
+                 "X-Jarvis-Object-Count": str(report.get("objects", 0))},
+    )
 
 @app.get("/api/v1/spatial/export/obj")
 def spatial_export_obj(authorization: str | None = Header(default=None)):
     auth(authorization)
-    lines=["# JARVIS Spatial Forge editable primitive blockout"]
-    # Export primitive placeholders as scaled vertices/faces; scene remains editable in scene.json.
-    for i,obj in enumerate(SPATIAL.snapshot()["scene"]["objects"]):
-        x,y,z=obj["transform"].get("position",[0,0,0]); sx,sy,sz=obj["scale"]
-        base=len([line for line in lines if line.startswith("v ")])
-        verts=[(-1,-1,-1),(1,-1,-1),(1,1,-1),(-1,1,-1),(-1,-1,1),(1,-1,1),(1,1,1),(-1,1,1)]
-        lines.append("o "+re.sub(r"[^A-Za-z0-9_ -]","_",obj["name"]).replace(" ","_"))
-        for a,b,c in verts: lines.append(f"v {x+a*sx/2:.6f} {y+b*sy/2:.6f} {z+c*sz/2:.6f}")
-        for face in ((1,2,3,4),(5,8,7,6),(1,5,6,2),(2,6,7,3),(3,7,8,4),(5,1,4,8)):
-            lines.append("f "+" ".join(str(base+n) for n in face))
-    out=OUTPUTS/"jarvis_spatial_blockout.obj"
-    out.write_text("\n".join(lines)+"\n")
-    return FileResponse(out, filename=out.name, media_type="text/plain")
+    with _SCENE_OPERATION_LOCK:
+        scene = SPATIAL.snapshot()["scene"]
+    lines = ["# JARVIS Spatial Forge editable primitive blockout"]
+    vertex_count = 0
+    try:
+        objects = scene.get("objects")
+        if not isinstance(objects, list):
+            raise ValueError("scene has no objects list")
+        # Export primitive placeholders as scaled vertices/faces; scene remains editable in scene.json.
+        for index, obj in enumerate(objects):
+            if not isinstance(obj, dict):
+                raise ValueError(f"object {index} is not an object")
+            name = obj.get("name")
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError(f"object {index} has no name")
+            transform = obj.get("transform")
+            if not isinstance(transform, dict):
+                raise ValueError(f"object {name} has no transform")
+            position = transform.get("position", [0, 0, 0])
+            scale = obj.get("scale", [1, 1, 1])
+            vectors = []
+            for value, label in ((position, "position"), (scale, "scale")):
+                if not isinstance(value, list) or len(value) != 3:
+                    raise ValueError(f"object {name} has an invalid {label}")
+                if any(isinstance(channel, bool) or not isinstance(channel, (int, float))
+                       or not math.isfinite(float(channel)) for channel in value):
+                    raise ValueError(f"object {name} has a non-finite {label}")
+                vectors.append([float(channel) for channel in value])
+            x, y, z = vectors[0]
+            sx, sy, sz = vectors[1]
+            base = vertex_count
+            verts = [(-1, -1, -1), (1, -1, -1), (1, 1, -1), (-1, 1, -1),
+                     (-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1)]
+            safe_name = re.sub(r"[^A-Za-z0-9_ -]", "_", name).strip().replace(" ", "_")
+            lines.append("o " + (safe_name or f"Object_{index + 1}"))
+            for a, b, c in verts:
+                lines.append(f"v {x + a * sx / 2:.6f} {y + b * sy / 2:.6f} {z + c * sz / 2:.6f}")
+            vertex_count += len(verts)
+            for face in ((1, 2, 3, 4), (5, 8, 7, 6), (1, 5, 6, 2),
+                         (2, 6, 7, 3), (3, 7, 8, 4), (5, 1, 4, 8)):
+                lines.append("f " + " ".join(str(base + n) for n in face))
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise HTTPException(409, f"Scene cannot be exported as OBJ: {exc}")
+    return Response(
+        content="\n".join(lines) + "\n", media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="jarvis_spatial_blockout.obj"'},
+    )
