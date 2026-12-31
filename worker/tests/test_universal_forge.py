@@ -116,6 +116,112 @@ def test_failed_validation_after_export_removes_staged_artifact(tmp_path, monkey
     assert not outputs.exists() or list(outputs.glob("*.tmp")) == []
 
 
+def test_house_preset_builds_meaningful_house_with_swarm_region_and_snapshot(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    engine = SpatialEngine(tmp_path)
+    swarm = SwarmRuntime(tmp_path)
+    task = swarm.create_task("Build a family house")
+    result = build_spatial_scene(
+        tmp_path, "House", "Build a family house with pitched roof",
+        engine, swarm_runtime=swarm, task_id=task["task_id"],
+    )
+    assert result["preset"] == "house"
+    assert result["created_objects"] >= 20
+    snapshot = result["scene_snapshot"]
+    assert len(snapshot["objects"]) == result["created_objects"]
+    names = {obj["name"] for obj in snapshot["objects"]}
+    for expected in ("Foundation", "LeftWall", "RightWall", "FrontWallLeft", "FrontWallRight",
+                     "RoofLeft", "RoofRight", "FrontDoor", "WindowFrontLeft", "Chimney"):
+        assert any(expected in name for name in names), f"missing house part {expected}"
+    for humanoid in ("Torso", "Head", "Pelvis", "LeftArm", "RightArm", "LeftLeg", "RightLeg",
+                     "EyeGuideL", "EyeGuideR"):
+        assert all(not name.endswith(humanoid) for name in names)
+    doc = _glb_document(tmp_path / result["glb_path"])
+    assert len(doc["nodes"]) == result["created_objects"]
+    assert any(node["name"].endswith("_RoofLeft") for node in doc["nodes"])
+    region = next(item for item in swarm.list_region_work() if item["region_id"] == result["region_id"])
+    assert region["status"] == "complete" and region["progress"] == 100
+    assert not any(item["region_id"] == result["region_id"] for item in swarm.region_leases())
+
+
+def test_house_with_room_terms_prefers_house_and_routing_is_shared():
+    from jarvis_worker.agent import is_scene_creation_request
+
+    for message in ("build house", "Build a home with a bedroom", "Create a small building",
+                    "make a cottage scene"):
+        assert is_scene_creation_request(message)
+    assert not is_scene_creation_request("Hello JARVIS, explain my files")
+    assert not is_scene_creation_request("Delete old notes")
+
+
+def test_house_build_failure_rolls_back_scene_log_and_artifact(tmp_path, monkeypatch):
+    import jarvis_worker.agent as agent_module
+
+    engine = SpatialEngine(tmp_path)
+    engine.operation({
+        "operation": "create_primitive", "type": "cube", "name": "Existing",
+        "parameters": {"size": [1, 1, 1]},
+    })
+    before = engine.snapshot()
+    monkeypatch.setattr(agent_module, "export_scene",
+                        lambda _scene, _destination: (_ for _ in ()).throw(ValueError("house export failed")))
+    with pytest.raises(ValueError, match="house export failed"):
+        build_spatial_scene(tmp_path, "BrokenHouse", "build house", engine)
+    assert engine.snapshot()["scene"] == before["scene"]
+    assert engine.snapshot()["recent_events"] == before["recent_events"]
+    outputs = tmp_path / "outputs"
+    assert not outputs.exists() or list(outputs.glob("*.glb")) == []
+
+
+def test_project_catalog_scene_snapshots_persist_isolate_and_validate(tmp_path):
+    from jarvis_worker.projects import ProjectCatalog
+
+    catalog = ProjectCatalog(tmp_path)
+    scene_a = {"scene_id": "a", "version": 3, "objects": [{"id": "1", "name": "A"}]}
+    scene_b = {"scene_id": "b", "version": 1, "objects": [{"id": "2", "name": "B"}]}
+    meta_a = catalog.save_scene("project-a", scene_a)
+    catalog.save_scene("project-b", scene_b)
+    assert meta_a["object_count"] == 1
+    reopened = ProjectCatalog(tmp_path)
+    assert reopened.get_scene("project-a") == scene_a
+    assert reopened.get_scene("project-b") == scene_b
+    scene_a["objects"][0]["name"] = "Mutated"
+    assert reopened.get_scene("project-a")["objects"][0]["name"] == "A"
+    with pytest.raises(ValueError, match="Invalid project ID"):
+        reopened.save_scene("../escape", scene_a)
+    with pytest.raises(ValueError, match="objects list"):
+        reopened.save_scene("bad-scene", {"objects": "nope"})
+    assert reopened.delete_scene("project-a") is True
+    assert reopened.get_scene("project-a") is None
+
+
+def test_activate_project_scene_replaces_active_scene_and_rejects_invalid_snapshot(tmp_path):
+    engine = SpatialEngine(tmp_path)
+    global_obj = engine.operation({"operation": "create_primitive", "type": "cube", "name": "Global"})
+    snapshot = {
+        "version": 4,
+        "objects": [{
+            "id": "part-1", "name": "Wall", "type": "cube",
+            "transform": {"position": [1, 2, 3], "rotation": [0, 0, 0]},
+            "scale": [2, 1, 0.1], "material": {"base_color": [0.8, 0.7, 0.6, 1], "roughness": 0.5},
+            "region": "house",
+        }],
+    }
+    scene = engine.activate_project_scene("project-1", snapshot)
+    assert scene["scene_id"] == "project-1" and scene["project_id"] == "project-1"
+    assert [obj["id"] for obj in scene["objects"]] == ["part-1"]
+    assert global_obj["id"] not in {obj["id"] for obj in engine.snapshot()["scene"]["objects"]}
+    before = engine.snapshot()
+    with pytest.raises(ValueError, match="duplicate object id"):
+        engine.activate_project_scene("project-2", {"objects": [snapshot["objects"][0], snapshot["objects"][0]]})
+    with pytest.raises(ValueError, match="Unsupported object type"):
+        engine.activate_project_scene("project-2", {"objects": [{"id": "x", "type": "mesh"}]})
+    assert engine.snapshot() == before
+    reopened = SpatialEngine(tmp_path)
+    assert reopened.snapshot()["scene"]["scene_id"] == "project-1"
+
+
 def test_failed_demo_build_rolls_back_partial_scene(tmp_path, monkeypatch):
     engine = SpatialEngine(tmp_path)
     engine.operation({"operation": "create_primitive", "type": "cube", "name": "Keep"})
@@ -134,3 +240,63 @@ def test_failed_demo_build_rolls_back_partial_scene(tmp_path, monkeypatch):
         engine.build_demo("Build")
     assert engine.snapshot()["scene"] == before["scene"]
     assert engine.snapshot()["recent_events"] == before["recent_events"]
+
+
+def test_two_storey_house_produces_distinct_multi_level_geometry(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    engine = SpatialEngine(tmp_path)
+    swarm = SwarmRuntime(tmp_path)
+    task = swarm.create_task("Build a two-storey house")
+    result = build_spatial_scene(
+        tmp_path, "Townhouse", "Build a two-storey house", engine, None, swarm, task["task_id"],
+    )
+    assert result["preset"] == "house_two_storey"
+    names = {obj["name"] for obj in result["scene_snapshot"]["objects"]}
+    assert any(name.endswith("_UpperFloorSlab") for name in names)
+    assert any(name.endswith("_BalconyDeck") for name in names)
+    assert any(name.endswith("_RoofLeft") for name in names)
+    heights = [obj["transform"]["position"][1] for obj in result["scene_snapshot"]["objects"]]
+    assert max(heights) > 6.0
+    doc = _glb_document(tmp_path / result["glb_path"])
+    assert len(doc["nodes"]) == result["created_objects"] == len(result["scene_snapshot"]["objects"])
+
+
+def test_scene_build_succeeds_while_unrelated_region_lease_occupies_origin(tmp_path):
+    from jarvis_worker.swarm.runtime import SwarmRuntime
+
+    engine = SpatialEngine(tmp_path)
+    swarm = SwarmRuntime(tmp_path)
+    task = swarm.create_task("Build a house")
+    foreign = swarm.acquire_region_lease(
+        "geometry", "api-region", {"min": [0, 0, 0], "max": [8, 8, 8]}, "api-task", 30,
+    )
+    assert foreign["acquired"] is True
+    result = build_spatial_scene(
+        tmp_path, "House", "build house", engine, None, swarm, task["task_id"],
+    )
+    assert result["created_objects"] >= 20
+    assert result["region_status"] == "complete"
+    region = next(item for item in swarm.list_region_work() if item["region_id"] == result["region_id"])
+    assert region["status"] == "complete" and region["progress"] == 100
+    assert not any(row["region_id"] == result["region_id"] for row in swarm.region_leases())
+    # The unrelated in-flight lease is preserved untouched.
+    assert any(row["region_id"] == "api-region" for row in swarm.region_leases())
+
+
+def test_house_interpretation_applies_dimensions_materials_and_rejects_unsupported(tmp_path):
+    engine = SpatialEngine(tmp_path)
+    result = build_spatial_scene(tmp_path, "BrickHouse", "Build a 10x8 brick house", engine)
+    objects = {obj["name"]: obj for obj in result["scene_snapshot"]["objects"]}
+    foundation = objects["BrickHouse_Foundation"]
+    assert foundation["scale"][0] == pytest.approx(5.25, abs=0.01)
+    assert foundation["scale"][2] == pytest.approx(4.2667, abs=0.01)
+    back_wall = objects["BrickHouse_BackWall"]
+    assert back_wall["material"]["base_color"][0] > back_wall["material"]["base_color"][1]
+    with pytest.raises(ValueError, match="Unsupported construction request"):
+        build_spatial_scene(tmp_path, "Ship", "Build a spaceship", engine)
+    with pytest.raises(ValueError, match="Ambiguous construction request"):
+        build_spatial_scene(tmp_path, "Thing", "Build something", engine)
+    with pytest.raises(ValueError, match="between 2 and 20 meters"):
+        build_spatial_scene(tmp_path, "Huge", "Build a 40x40 house", engine)
+    assert len(engine.snapshot()["scene"]["objects"]) == result["created_objects"]

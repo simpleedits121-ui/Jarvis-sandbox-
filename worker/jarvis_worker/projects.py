@@ -1,12 +1,23 @@
 from __future__ import annotations
 
+import copy
 import json
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
 
 _PROJECT_LOCK = threading.RLock()
+
+
+def _validate_project_id(project_id: Any) -> str:
+    if (not isinstance(project_id, str) or not project_id
+            or project_id in (".", "..")
+            or "/" in project_id or "\\" in project_id
+            or Path(project_id).name != project_id):
+        raise ValueError("Invalid project ID")
+    return project_id
 
 
 class ProjectCatalog:
@@ -16,6 +27,64 @@ class ProjectCatalog:
         self.root = workspace.resolve() / "projects"
         self.path = self.root / "catalog.json"
         self._lock = _PROJECT_LOCK
+
+    def _scene_path(self, project_id: str) -> Path:
+        safe_id = _validate_project_id(project_id)
+        target = (self.root / f"{safe_id}.scene.json").resolve()
+        if target.parent != self.root.resolve():
+            raise ValueError("Invalid project ID")
+        return target
+
+    def save_scene(self, project_id: str, scene: dict[str, Any]) -> dict[str, Any]:
+        """Persist one project's editable scene snapshot atomically."""
+        if not isinstance(scene, dict) or not isinstance(scene.get("objects"), list):
+            raise ValueError("Scene snapshot must be an object with an objects list")
+        if len(scene["objects"]) > 512:
+            raise ValueError("Scene snapshot exceeds the 512 object limit")
+        safe_id = _validate_project_id(project_id)
+        record = {
+            "version": 1,
+            "project_id": safe_id,
+            "updated_at": int(time.time()),
+            "scene": copy.deepcopy(scene),
+        }
+        target = self._scene_path(safe_id)
+        with self._lock:
+            self.root.mkdir(parents=True, exist_ok=True)
+            temporary = self.root / f".{safe_id}.scene.{threading.get_ident()}.tmp"
+            try:
+                temporary.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
+                temporary.replace(target)
+            finally:
+                temporary.unlink(missing_ok=True)
+        return {"project_id": safe_id, "filename": target.name, "object_count": len(scene["objects"])}
+
+    def get_scene(self, project_id: str) -> dict[str, Any] | None:
+        """Return a saved project's scene snapshot, or None if none exists."""
+        try:
+            target = self._scene_path(project_id)
+        except ValueError:
+            return None
+        with self._lock:
+            try:
+                record = json.loads(target.read_text(encoding="utf-8"))
+            except (OSError, ValueError, TypeError):
+                return None
+            scene = record.get("scene") if isinstance(record, dict) else None
+            if not isinstance(scene, dict) or not isinstance(scene.get("objects"), list):
+                return None
+            return copy.deepcopy(scene)
+
+    def delete_scene(self, project_id: str) -> bool:
+        try:
+            target = self._scene_path(project_id)
+        except ValueError:
+            return False
+        with self._lock:
+            if not target.is_file():
+                return False
+            target.unlink()
+            return True
 
     def _read(self) -> dict[str, Any]:
         try:
@@ -27,9 +96,7 @@ class ProjectCatalog:
         return {"version": 1, "projects": []}
 
     def save(self, project: dict[str, Any]) -> dict[str, Any]:
-        project_id = project.get("project_id")
-        if not isinstance(project_id, str) or not project_id or Path(project_id).name != project_id:
-            raise ValueError("Invalid project ID")
+        project_id = _validate_project_id(project.get("project_id"))
         with self._lock:
             current = self._read()
             rows = [row for row in current["projects"] if isinstance(row, dict)]
@@ -49,7 +116,9 @@ class ProjectCatalog:
             return saved
 
     def get(self, project_id: str) -> dict[str, Any] | None:
-        if not isinstance(project_id, str) or not project_id or Path(project_id).name != project_id:
+        try:
+            _validate_project_id(project_id)
+        except ValueError:
             return None
         with self._lock:
             return next((row for row in self._read()["projects"]

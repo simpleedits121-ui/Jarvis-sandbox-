@@ -164,4 +164,6 @@ class SkillRegistry:
             return result
         except Exception as exc:
             self._audit(skill_id, "failed", started, type(exc).__name__)
-            return {"ok": False, "error": f"Skill failed: {type(exc).__name__}"}
+            detail = str(exc).strip()[:240]
+            message = f"Skill failed: {type(exc).__name__}" + (f": {detail}" if detail else "")
+            return {"ok": False, "error": message}

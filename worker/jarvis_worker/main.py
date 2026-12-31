@@ -471,7 +471,7 @@ def get_3d_output(job_id: str, filename: str, authorization: str | None = Header
 
 # --- JARVIS Swarm: model gateway, local workers and approval queue ---
 from .agent import (
-    AgentChatRequest, AgentConfigRequest, ApprovalRequest, handle_chat,
+    AgentChatRequest, AgentConfigRequest, ApprovalRequest, handle_chat, is_scene_creation_request,
     load_config, public_config, save_config, pending_dir, list_approvals,
     run_approved_action, probe_local_models, call_model, validate_local_model_url,
     build_skill_registry, normalize_model_routes, routed_model,
@@ -524,34 +524,31 @@ async def discover_agent_local_models(authorization: str | None = Header(default
     except (httpx.HTTPError, ValueError, TypeError) as exc:
         return {"available": False, "models": [], "count": 0, "error": type(exc).__name__}
 
-@app.post("/api/v1/agent/chat")
-async def agent_chat(req: AgentChatRequest, authorization: str | None = Header(default=None)):
-    auth(authorization)
-    lower = req.message.lower()
-    creation_request = (
-        any(word in lower for word in ("create", "build", "make", "generate"))
-        and any(word in lower for word in ("scene", "lab", "laboratory", "room", "environment", "studio", "workshop"))
-    )
+async def _run_agent_chat_workflow(req: AgentChatRequest, force_scene: bool = False) -> dict[str, Any]:
+    """Single construction workflow shared by Agent Chat and Spatial Forge Build."""
+    creation_request = force_scene or is_scene_creation_request(req.message)
     if not creation_request:
         return await handle_chat(APP_ROOT, req, spatial_engine=SPATIAL)
 
     task = SWARM.create_task(req.message)
-    result = await handle_chat(
-        APP_ROOT, req, spatial_engine=SPATIAL, swarm_runtime=SWARM,
-        task_id=task["task_id"],
-    )
-    coordination_error = None
+    workflow_failure = None
     try:
-        coordinated = SWARM.run_task(task["task_id"])
+        result = await handle_chat(
+            APP_ROOT, req, spatial_engine=SPATIAL, swarm_runtime=SWARM,
+            task_id=task["task_id"], force_scene=force_scene,
+        )
     except Exception as exc:
-        coordinated = SWARM.get_task(task["task_id"]) or task
-        coordination_error = type(exc).__name__
-
+        workflow_failure = f"Construction failed: {type(exc).__name__}: {str(exc)[:300]}"
+        result = {
+            "reply": "Construction failed before a scene could be produced. Existing projects were left unchanged.",
+            "provider": "workflow_error", "actions": [],
+            "worker_trace": [workflow_failure], "fallback_errors": [workflow_failure],
+        }
     spatial_action = next((action.get("result") for action in result.get("actions", [])
                            if isinstance(action, dict) and isinstance(action.get("result"), dict)
                            and action["result"].get("type") == "spatial_scene"), None)
     artifact = None
-    validation_error = None
+    validation_error = workflow_failure
     if isinstance(spatial_action, dict):
         relative = spatial_action.get("glb_path", "")
         candidate = (APP_ROOT / str(relative)).resolve()
@@ -570,38 +567,93 @@ async def agent_chat(req: AgentChatRequest, authorization: str | None = Header(d
                     "sha256": sha256_file(candidate),
                 }
     else:
-        validation_error = "No spatial geometry skill produced a GLB artifact"
+        failed_action = next((action for action in result.get("actions", [])
+                              if isinstance(action, dict) and action.get("ok") is False
+                              and action.get("error")), None)
+        detail = failed_action.get("error") if failed_action else None
+        validation_error = ("No spatial geometry skill produced a GLB artifact"
+                            + (f": {detail}" if detail else ""))
 
-    status = "completed" if artifact and coordinated.get("status") == "review" else "incomplete"
-    project = PROJECTS.save({
-        "project_id": task["task_id"], "goal": req.message,
+    task_id = task["task_id"]
+    scene_snapshot = spatial_action.get("scene_snapshot") if isinstance(spatial_action, dict) else None
+    scene_meta = None
+    if artifact and isinstance(scene_snapshot, dict) and isinstance(scene_snapshot.get("objects"), list):
+        try:
+            scene_meta = PROJECTS.save_scene(task_id, scene_snapshot)
+        except ValueError as exc:
+            validation_error = f"Per-project scene snapshot failed validation: {exc}"
+            scene_meta = None
+
+    # Activate the validated project scene before swarm validation so a
+    # concurrent editor cannot write the new build's objects into the previous
+    # active project's snapshot, and so specialists inspect the project scene.
+    if scene_meta:
+        try:
+            SPATIAL.activate_project_scene(task_id, scene_snapshot)
+        except ValueError as exc:
+            validation_error = f"Per-project scene activation failed: {exc}"
+            PROJECTS.delete_scene(task_id)
+            scene_meta = None
+
+    coordination_error = None
+    try:
+        coordinated = SWARM.run_task(task_id)
+    except Exception as exc:
+        coordinated = SWARM.get_task(task_id) or task
+        coordination_error = type(exc).__name__
+
+    status = "completed" if artifact and coordinated.get("status") == "review" and scene_meta else "incomplete"
+    project_payload = {
+        "project_id": task_id, "goal": req.message,
         "status": status, "reasoning_mode": "local_model" if result.get("provider") == "local" else "deterministic_fallback",
         "swarm_status": coordinated.get("status", "unknown"),
         "reasoning_available": bool(coordinated.get("reasoning_available", False)),
         "artifact": artifact, "validation_error": validation_error,
         "coordination_error": coordination_error,
+        "has_scene": bool(scene_meta),
+        "scene": scene_meta,
+        "scene_version": scene_snapshot.get("version", 1) if scene_meta else None,
         "created_at": int(time.time()),
-    })
+    }
+    if artifact and isinstance(spatial_action, dict):
+        project_payload["preset"] = spatial_action.get("preset")
+        project_payload["region_id"] = spatial_action.get("region_id")
+    try:
+        project = PROJECTS.save(project_payload)
+    except Exception:
+        if scene_meta:
+            PROJECTS.delete_scene(task_id)
+        raise
     if artifact:
         SWARM.record_world_fact(
             "geometry", "artifact",
             f"Project {project['project_id']} exported and structurally validated {artifact['filename']} ({artifact['size']} bytes)",
-            task_id=task["task_id"], entity_id=spatial_action.get("region_id"),
+            task_id=task_id, entity_id=spatial_action.get("region_id"),
         )
     result["workflow"] = {
         "project_id": project["project_id"], "status": status,
-        "task_id": task["task_id"], "swarm_status": coordinated.get("status", "unknown"),
+        "task_id": task_id, "swarm_status": coordinated.get("status", "unknown"),
         "reasoning_available": project["reasoning_available"],
         "artifact": artifact, "validation_error": validation_error,
         "coordination_error": coordination_error,
+        "preset": spatial_action.get("preset") if isinstance(spatial_action, dict) else None,
+        "has_scene": bool(scene_meta),
+        "scene_available": bool(scene_meta),
+        "object_count": scene_meta["object_count"] if scene_meta else 0,
         "note": "Swarm specialist reports are coordination/checklist work. Geometry was executed by the registered Spatial Forge skill under a persisted region lease.",
     }
     result.setdefault("worker_trace", []).extend([
         f"Swarm task: {coordinated.get('status', 'unknown')}",
         f"Project persistence: {project['project_id']} v{project['version']}",
+        f"Editable scene snapshot: {'saved' if scene_meta else 'missing'}",
         f"Artifact validation: {'passed' if artifact else 'failed'}",
     ])
     return result
+
+@app.post("/api/v1/agent/chat")
+async def agent_chat(req: AgentChatRequest, authorization: str | None = Header(default=None)):
+    auth(authorization)
+    return await _run_agent_chat_workflow(req)
 
 @app.get("/api/v1/projects")
 def list_projects(limit: int = 50, authorization: str | None = Header(default=None)):
@@ -618,6 +670,38 @@ def get_project(project_id: str, authorization: str | None = Header(default=None
     if not project:
         raise HTTPException(404, "Project not found.")
     return project
+
+@app.get("/api/v1/projects/{project_id}/scene")
+def get_project_scene(project_id: str, authorization: str | None = Header(default=None)):
+    auth(authorization)
+    project = PROJECTS.get(project_id)
+    if not project:
+        raise HTTPException(404, "Project not found.")
+    scene = PROJECTS.get_scene(project_id)
+    if scene is None:
+        raise HTTPException(404, "Project has no editable scene snapshot.")
+    return {"project_id": project_id, "scene": scene}
+
+@app.post("/api/v1/projects/{project_id}/open")
+def open_project_scene(project_id: str, authorization: str | None = Header(default=None)):
+    auth(authorization)
+    project = PROJECTS.get(project_id)
+    if not project:
+        raise HTTPException(404, "Project not found.")
+    scene = PROJECTS.get_scene(project_id)
+    if scene is None:
+        raise HTTPException(409, "Project has no editable scene snapshot; use GLB preview.")
+    try:
+        SPATIAL.activate_project_scene(project_id, scene)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {
+        "ok": True,
+        "project_id": project_id,
+        "project": project,
+        "snapshot": SPATIAL.snapshot(),
+        "object_count": len(scene.get("objects", [])),
+    }
 
 @app.get("/api/v1/projects/{project_id}/artifact")
 def download_project_artifact(project_id: str, authorization: str | None = Header(default=None)):
@@ -1478,18 +1562,73 @@ def spatial_scene(authorization: str | None = Header(default=None)):
     auth(authorization)
     return SPATIAL.snapshot()
 
+def _sync_active_project_scene(scene: dict[str, Any]) -> int | None:
+    """Persist edits back to the opened project snapshot and catalog metadata."""
+    project_id = scene.get("project_id")
+    if not isinstance(project_id, str) or not project_id or project_id == "main":
+        return None
+    project = PROJECTS.get(project_id)
+    previous_scene = PROJECTS.get_scene(project_id)
+    if not project or previous_scene is None:
+        return None
+    meta = PROJECTS.save_scene(project_id, scene)
+    try:
+        saved = PROJECTS.save({
+            **project,
+            "has_scene": True,
+            "scene": meta,
+            "scene_version": scene.get("version", 1),
+            "updated_at": int(time.time()),
+        })
+    except Exception:
+        # Keep snapshot and catalog consistent if the catalog write fails.
+        PROJECTS.save_scene(project_id, previous_scene)
+        raise
+    return saved.get("version")
+
 @app.post("/api/v1/spatial/operations")
 def spatial_operation(req: SpatialOperationRequest, authorization: str | None = Header(default=None)):
     auth(authorization)
+    operation = model_data(req, exclude_none=True)
+
+    def apply_edit() -> dict[str, Any]:
+        obj = SPATIAL.operation(operation)
+        scene = SPATIAL.snapshot()["scene"]
+        project_version = _sync_active_project_scene(scene)
+        return {
+            "ok": True, "object": obj,
+            "active_project_id": scene.get("project_id"),
+            "project_version": project_version,
+        }
+
     try:
-        return {"ok": True, "object": SPATIAL.operation(model_data(req, exclude_none=True))}
+        return SPATIAL.transaction(apply_edit)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 
 @app.post("/api/v1/spatial/nano-build")
-def spatial_nano_build(req: NanoBuildRequest, authorization: str | None = Header(default=None)):
+async def spatial_nano_build(req: NanoBuildRequest, authorization: str | None = Header(default=None)):
     auth(authorization)
-    return {"ok": True, "mode": "local_geometry_workers", "result": SPATIAL.build_demo(req.goal)}
+    chat = await _run_agent_chat_workflow(AgentChatRequest(message=req.goal), force_scene=True)
+    workflow = chat.get("workflow") or {}
+    spatial_action = next((action.get("result") for action in chat.get("actions", [])
+                           if isinstance(action, dict) and isinstance(action.get("result"), dict)
+                           and action["result"].get("type") == "spatial_scene"), None)
+    return {
+        "ok": workflow.get("status") == "completed",
+        "mode": "agent_scene_workflow",
+        "status": workflow.get("status", "incomplete"),
+        "project_id": workflow.get("project_id"),
+        "task_id": workflow.get("task_id"),
+        "has_scene": bool(workflow.get("has_scene")),
+        "validation_error": workflow.get("validation_error"),
+        "result": spatial_action,
+        "workflow": workflow,
+        "reply": chat.get("reply"),
+        "provider": chat.get("provider"),
+        "actions": chat.get("actions", []),
+        "worker_trace": chat.get("worker_trace", []),
+    }
 
 @app.get("/api/v1/spatial/export/glb")
 def spatial_export_glb(authorization: str | None = Header(default=None)):

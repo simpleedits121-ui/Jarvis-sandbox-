@@ -816,6 +816,11 @@ def test_spatial_export_supports_all_primitive_types(tmp_path):
 
 
 def test_local_model_discovery_api_returns_model_ids(monkeypatch):
+    from jarvis_worker.agent import save_config
+    from jarvis_worker.main import APP_ROOT
+
+    save_config(APP_ROOT, {"local_base_url": "http://127.0.0.1:8080/v1", "local_model": ""})
+
     async def fake_probe(base_url):
         assert base_url == "http://127.0.0.1:8080/v1"
         return {
@@ -2449,6 +2454,94 @@ def test_swarm_batch_recovery_api_retries_selected_blocked_tasks():
     assert response.json()["recovered"] == 1
     assert response.json()["results"][0]["status"] == "review"
 
+def test_spatial_nano_build_house_swarm_glb_project_reopen_and_edit_sync():
+    import json
+    import struct
+    from jarvis_worker.agent import save_config
+    from jarvis_worker.main import APP_ROOT, PROJECTS, SWARM
+
+    # Earlier API tests in this shared-workspace suite can leave manual region
+    # leases active around the origin; release them so the scene build region
+    # can be leased deterministically.
+    for lease in list(SWARM.region_leases()):
+        SWARM.release_region_lease(lease["agent_id"], lease["region_id"], lease["lease_id"])
+    save_config(APP_ROOT, {"local_base_url": "", "local_model": ""})
+
+    first_response = client.post("/api/v1/spatial/nano-build", json={"goal": "build house"})
+    assert first_response.status_code == 200, first_response.text
+    first = first_response.json()
+    assert first["ok"] is True and first["mode"] == "agent_scene_workflow"
+    first_workflow = first["workflow"]
+    assert first_workflow["status"] == "completed" and first_workflow["has_scene"] is True
+    assert first_workflow["preset"] == "house"
+    first_id = first_workflow["project_id"]
+    first_action = first["result"]
+    assert first_action["preset"] == "house"
+    first_objects = first_action["scene_snapshot"]["objects"]
+    assert len(first_objects) == first_action["created_objects"] >= 20
+    assert first_workflow["object_count"] == len(first_objects)
+    names = {obj["name"] for obj in first_objects}
+    assert any("RoofLeft" in name for name in names)
+    assert all(not name.endswith(("Torso", "Head", "Pelvis", "EyeGuideL")) for name in names)
+
+    task = SWARM.get_task(first_workflow["task_id"])
+    assert task["status"] == "review"
+    reports = {row["agent_id"]: row["result"] for row in task["subtasks"]}
+    assert "Geometry Agent verified" in reports["geometry"]
+    assert "Appearance Agent verified PBR" in reports["appearance"]
+    assert "Quality Agent verified GLB v2 structure" in reports["quality"]
+    region_id = first_action["region_id"]
+    region = next(item for item in SWARM.list_region_work() if item["region_id"] == region_id)
+    assert region["status"] == "complete" and region["progress"] == 100
+    assert not any(item["region_id"] == region_id for item in SWARM.region_leases())
+
+    project = PROJECTS.get(first_id)
+    assert project["version"] == 1 and project["has_scene"] is True
+    assert project["scene"]["object_count"] == len(first_objects)
+    assert PROJECTS.get_scene(first_id)["objects"] == first_objects
+    listed = client.get("/api/v1/projects").json()["projects"]
+    assert any(row["project_id"] == first_id for row in listed)
+    artifact = client.get(f"/api/v1/projects/{first_id}/artifact")
+    assert artifact.status_code == 200 and artifact.content[:4] == b"glTF"
+    json_length = struct.unpack_from("<I", artifact.content, 12)[0]
+    document = json.loads(artifact.content[20:20 + json_length].decode().strip())
+    assert len(document["nodes"]) == len(first_objects)
+    assert any(node["name"].endswith("_RoofRight") for node in document["nodes"])
+
+    second_response = client.post("/api/v1/spatial/nano-build", json={"goal": "build a modern house"})
+    assert second_response.status_code == 200, second_response.text
+    second_workflow = second_response.json()["workflow"]
+    second_id = second_workflow["project_id"]
+    assert second_id != first_id and second_workflow["status"] == "completed"
+    second_objects = PROJECTS.get_scene(second_id)["objects"]
+    assert {obj["id"] for obj in first_objects}.isdisjoint({obj["id"] for obj in second_objects})
+    assert client.get("/api/v1/spatial/scene").json()["scene"]["scene_id"] == second_id
+
+    opened = client.post(f"/api/v1/projects/{first_id}/open")
+    assert opened.status_code == 200, opened.text
+    opened_payload = opened.json()
+    assert opened_payload["project_id"] == first_id
+    assert opened_payload["snapshot"]["scene"]["scene_id"] == first_id
+    assert [obj["id"] for obj in opened_payload["snapshot"]["scene"]["objects"]] == [obj["id"] for obj in first_objects]
+    live = client.get("/api/v1/spatial/scene").json()["scene"]
+    assert live["scene_id"] == first_id and len(live["objects"]) == len(first_objects)
+
+    target = live["objects"][0]
+    edited = client.post("/api/v1/spatial/operations", json={
+        "operation": "rename", "object_id": target["id"], "name": "ProjectA_EditedWall",
+    })
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["active_project_id"] == first_id
+    assert client.get(f"/api/v1/projects/{first_id}/scene").json()["scene"]["objects"][0]["name"] == "ProjectA_EditedWall"
+    assert PROJECTS.get_scene(first_id)["objects"][0]["name"] == "ProjectA_EditedWall"
+    assert PROJECTS.get_scene(second_id)["objects"][0]["name"] == second_objects[0]["name"]
+
+    reopened_second = client.post(f"/api/v1/projects/{second_id}/open")
+    assert reopened_second.status_code == 200
+    assert [obj["id"] for obj in reopened_second.json()["snapshot"]["scene"]["objects"]] == [obj["id"] for obj in second_objects]
+    assert reopened_second.json()["snapshot"]["scene"]["objects"][0]["name"] != "ProjectA_EditedWall"
+
+
 def test_swarm_region_scheduler_matches_capabilities_and_respects_worker_availability(tmp_path, monkeypatch):
     from jarvis_worker.swarm.runtime import SwarmRuntime
 
@@ -2472,3 +2565,97 @@ def test_swarm_region_scheduler_matches_capabilities_and_respects_worker_availab
     assert unavailable["reason"] == "no_available_region_construction_agent"
     assert len(runtime.region_leases()) == 4
 
+
+
+def test_invalid_requests_and_failed_build_do_not_corrupt_projects(monkeypatch):
+    import jarvis_worker.agent as agent_module
+    from jarvis_worker.agent import save_config
+    from jarvis_worker.main import APP_ROOT, PROJECTS
+
+    empty = client.post("/api/v1/spatial/nano-build", json={"goal": ""})
+    assert empty.status_code == 422
+    save_config(APP_ROOT, {"local_base_url": "", "local_model": ""})
+    good = client.post("/api/v1/spatial/nano-build", json={"goal": "build a modern laboratory"})
+    assert good.status_code == 200 and good.json()["ok"] is True, good.text
+    good_id = good.json()["workflow"]["project_id"]
+    before_scene = PROJECTS.get_scene(good_id)
+    before_project = PROJECTS.get(good_id)
+
+    monkeypatch.setattr(agent_module, "export_scene",
+                        lambda _scene, _destination: (_ for _ in ()).throw(ValueError("simulated export failure")))
+    failed = client.post("/api/v1/spatial/nano-build", json={"goal": "build a house"})
+    assert failed.status_code == 200, failed.text
+    payload = failed.json()
+    assert payload["ok"] is False
+    workflow = payload["workflow"]
+    assert workflow["status"] == "incomplete"
+    assert workflow["has_scene"] is False
+    assert "simulated export failure" in (workflow["validation_error"] or "")
+    failed_project = PROJECTS.get(workflow["project_id"])
+    assert failed_project["status"] == "incomplete"
+    assert failed_project["artifact"] is None
+    assert PROJECTS.get_scene(workflow["project_id"]) is None
+    # Existing completed project and its editable snapshot are untouched.
+    assert PROJECTS.get(good_id)["status"] == "completed"
+    assert PROJECTS.get_scene(good_id) == before_scene
+    assert PROJECTS.get(good_id)["artifact"] == before_project["artifact"]
+
+
+def test_project_lifecycle_edit_isolation_and_sync_rollback(monkeypatch):
+    from jarvis_worker.agent import save_config
+    from jarvis_worker.main import APP_ROOT, PROJECTS
+
+    save_config(APP_ROOT, {"local_base_url": "", "local_model": ""})
+    a = client.post("/api/v1/spatial/nano-build", json={"goal": "build a modern house"}).json()
+    assert a["ok"] is True, a
+    a_id = a["workflow"]["project_id"]
+    b = client.post("/api/v1/spatial/nano-build", json={"goal": "build a workshop"}).json()
+    assert b["ok"] is True, b
+    b_id = b["workflow"]["project_id"]
+    assert a_id != b_id
+
+    # Open A, edit it, then build C without reopening A: A must not inherit C objects.
+    opened = client.post(f"/api/v1/projects/{a_id}/open")
+    assert opened.status_code == 200
+    a_objects = opened.json()["snapshot"]["scene"]["objects"]
+    target = a_objects[0]["id"]
+    edited = client.post("/api/v1/spatial/operations", json={
+        "operation": "rename", "object_id": target, "name": "A_EditedWall",
+    })
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["project_version"] == 2
+    c = client.post("/api/v1/spatial/nano-build", json={"goal": "build a laboratory"}).json()
+    assert c["ok"] is True, c
+    c_id = c["workflow"]["project_id"]
+    a_scene = client.get(f"/api/v1/projects/{a_id}/scene").json()["scene"]
+    assert a_scene["objects"][0]["name"] == "A_EditedWall"
+    assert {obj["id"] for obj in a_scene["objects"]}.isdisjoint(
+        {obj["id"] for obj in PROJECTS.get_scene(c_id)["objects"]})
+
+    # Open B, edit, reopen A and B: each keeps its own modifications.
+    assert client.post(f"/api/v1/projects/{b_id}/open").status_code == 200
+    b_obj = PROJECTS.get_scene(b_id)["objects"][0]
+    assert client.post("/api/v1/spatial/operations", json={
+        "operation": "rename", "object_id": b_obj["id"], "name": "B_EditedBench",
+    }).status_code == 200
+    reopened_a = client.post(f"/api/v1/projects/{a_id}/open")
+    assert reopened_a.status_code == 200
+    assert reopened_a.json()["snapshot"]["scene"]["objects"][0]["name"] == "A_EditedWall"
+    reopened_b = client.post(f"/api/v1/projects/{b_id}/open")
+    assert reopened_b.status_code == 200
+    names_b = {obj["name"] for obj in reopened_b.json()["snapshot"]["scene"]["objects"]}
+    assert "B_EditedBench" in names_b and "A_EditedWall" not in names_b
+
+    # Snapshot and catalog stay consistent if the catalog write fails mid-edit.
+    assert client.post(f"/api/v1/projects/{a_id}/open").status_code == 200
+    before_scene = PROJECTS.get_scene(a_id)
+    real_save = PROJECTS.save
+    monkeypatch.setattr(PROJECTS, "save", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("catalog write failed")))
+    strict_client = TestClient(app, raise_server_exceptions=False)
+    failed_edit = strict_client.post("/api/v1/spatial/operations", json={
+        "operation": "rename", "object_id": target, "name": "ShouldRollBack",
+    })
+    assert failed_edit.status_code == 500
+    assert PROJECTS.get_scene(a_id) == before_scene
+    assert client.get("/api/v1/spatial/scene").json()["scene"]["objects"][0]["name"] != "ShouldRollBack"
+    monkeypatch.setattr(PROJECTS, "save", real_save)

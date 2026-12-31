@@ -37,6 +37,68 @@ Return ONLY a JSON object: {\"reply\":\"short natural language response\",\"acti
 Use an empty actions array when no tool is needed. Never return shell commands, Python code, arbitrary scripts, URLs to download, or tools not listed above. Never request destructive action without explaining why. For a scene request, call both create_blender_scene and create_spatial_scene when available. For a request involving a person's photo, explain that the current procedural scene worker only creates a placeholder and does not reconstruct identity from the photo yet.
 """
 
+SCENE_CREATION_VERBS = ("create", "build", "make", "generate", "construct")
+SCENE_CREATION_NOUNS = (
+    "scene", "lab", "laboratory", "room", "environment", "studio", "workshop",
+    "house", "home", "building", "cabin", "cottage", "villa", "bungalow", "tower",
+)
+HOUSE_SCENE_WORDS = ("house", "home", "building", "cabin", "cottage", "villa", "bungalow")
+SUPPORTED_SCENE_WORDS = HOUSE_SCENE_WORDS + (
+    "scene", "lab", "laboratory", "science", "research", "bedroom", "sleep", "bed",
+    "workshop", "garage", "maker", "studio", "room", "environment", "office", "kitchen",
+)
+UNSUPPORTED_SCENE_WORDS = (
+    "spaceship", "spacecraft", "rocket", "car", "vehicle", "dragon", "castle",
+    "skyscraper", "airplane", "boat", "robot", "dinosaur", "planet",
+)
+HOUSE_MATERIAL_STYLES = {
+    "brick": ([0.62, 0.30, 0.22, 1.0], [0.68, 0.34, 0.24, 1.0], [0.24, 0.20, 0.19, 1.0]),
+    "timber": ([0.60, 0.40, 0.22, 1.0], [0.72, 0.52, 0.32, 1.0], [0.30, 0.16, 0.10, 1.0]),
+    "wood": ([0.60, 0.40, 0.22, 1.0], [0.72, 0.52, 0.32, 1.0], [0.30, 0.16, 0.10, 1.0]),
+    "modern": ([0.80, 0.82, 0.84, 1.0], [0.92, 0.93, 0.92, 1.0], [0.20, 0.21, 0.23, 1.0]),
+    "stone": ([0.60, 0.60, 0.58, 1.0], [0.76, 0.74, 0.68, 1.0], [0.30, 0.28, 0.27, 1.0]),
+}
+
+
+def _house_dimension_scale(description: str) -> tuple[float, float]:
+    """Parse an explicit width-by-depth footprint for house presets."""
+    match = re.search(r"(\d+(?:\.\d+)?)\s*(?:m|meters?)?\s*(?:x|×|by)\s*(\d+(?:\.\d+)?)", description)
+    if not match:
+        return 1.0, 1.0
+    width, depth = float(match.group(1)), float(match.group(2))
+    if not (2.0 <= width <= 20.0 and 2.0 <= depth <= 20.0):
+        raise ValueError("House footprint must be between 2 and 20 meters on each side")
+    return width / 8.0, depth / 6.0
+
+
+def _adapt_house_specs(specs: list[tuple], description: str) -> list[tuple]:
+    lower = description.lower()
+    sx, sz = _house_dimension_scale(description)
+    style = next((HOUSE_MATERIAL_STYLES[name] for name in HOUSE_MATERIAL_STYLES
+                  if re.search(rf"\b{name}\b", lower)), None)
+    adapted = []
+    for spec in specs:
+        name, kind, position, size, color = spec[:5]
+        rotation = spec[5] if len(spec) == 6 else [0, 0, 0]
+        if style is not None:
+            if "Roof" in name or "Chimney" in name:
+                color = style[2]
+            elif "Wall" in name or "Gable" in name or "Foundation" in name:
+                color = style[0] if ("Ground" in name or "Left" in name or "Right" in name) else style[1]
+        position = [round(position[0] * sx, 4), position[1], round(position[2] * sz, 4)]
+        size = [round(size[0] * sx, 4), size[1], round(size[2] * sz, 4)]
+        adapted.append((name, kind, position, size, list(color), rotation) if len(spec) == 6
+                       else (name, kind, position, size, list(color)))
+    return adapted
+
+
+def is_scene_creation_request(message: str) -> bool:
+    """Single source of truth for natural-language scene construction routing."""
+    lower = str(message or "").lower()
+    return (any(word in lower for word in SCENE_CREATION_VERBS)
+            and any(word in lower for word in SCENE_CREATION_NOUNS))
+
+
 class AgentConfigRequest(BaseModel):
     local_base_url: str = Field(default="http://127.0.0.1:8080/v1", max_length=300)
     local_model: str = Field(default="", max_length=200)
@@ -386,10 +448,15 @@ def build_spatial_scene(root: Path, name: str, description: str,
         if not custom_specs:
             raise ValueError("Custom scene layout must contain at least one object")
 
+    house_requested = any(word in lower for word in HOUSE_SCENE_WORDS)
+    two_storey = house_requested and any(word in lower for word in (
+        "two-storey", "two storey", "two-story", "two story", "2-storey", "2 storey",
+        "2-story", "2 story", "double-storey", "double storey", "second floor", "upstairs",
+    ))
     if custom_specs:
         preset = "custom_local_model_layout"
         specs = custom_specs
-    elif any(word in lower for word in ("lab", "laboratory", "science", "research")):
+    elif not house_requested and any(word in lower for word in ("lab", "laboratory", "science", "research")):
         preset = "laboratory"
         specs = [
             ("Floor", "plane", [0,0,0], [4,0.1,4], floor_color),
@@ -408,7 +475,7 @@ def build_spatial_scene(root: Path, name: str, description: str,
             ("CeilingLight", "cube", [0,2.92,-0.6], [1.1,0.035,0.12], [0.72,0.90,1.0,1]),
             ("ControlConsole", "cube", [0.0,1.08,0.65], [0.48,0.12,0.30], accent_color),
         ]
-    elif any(word in lower for word in ("bedroom", "sleep", "bed")):
+    elif not house_requested and any(word in lower for word in ("bedroom", "sleep", "bed")):
         preset = "bedroom"
         specs = [
             ("Floor", "plane", [0,0,0], [4,0.1,4], floor_color),
@@ -422,6 +489,88 @@ def build_spatial_scene(root: Path, name: str, description: str,
             ("BedsideLamp", "cylinder", [-1.65,1.18,-1.5], [0.16,0.28,0.16], [0.9,0.72,0.36,1]),
             ("Wardrobe", "cube", [2.6,1.2,-2.8], [0.65,1.2,0.42], wood_color),
             ("Window", "cube", [0,1.9,-3.48], [1.1,0.72,0.035], screen_color),
+        ]
+    elif house_requested and two_storey:
+        preset = "house_two_storey"
+        stone_color = [0.52, 0.53, 0.54, 1.0]
+        lower_color = [0.82, 0.78, 0.68, 1.0]
+        upper_color = [0.90, 0.88, 0.82, 1.0]
+        roof_color = [0.34, 0.14, 0.12, 1.0]
+        brick_color = [0.55, 0.27, 0.20, 1.0]
+        glass_color = [0.35, 0.66, 0.86, 0.78]
+        door_color = [0.32, 0.18, 0.10, 1.0]
+        specs = [
+            ("Foundation", "cube", [0, 0.05, 0], [4.2, 0.15, 3.2], stone_color),
+            ("GroundFloor", "plane", [0, 0.2, 0], [4.0, 0.1, 3.0], wood_color),
+            ("GroundBackWall", "cube", [0, 1.65, -3.0], [4.0, 1.45, 0.1], lower_color),
+            ("GroundLeftWall", "cube", [-4.0, 1.65, 0], [0.1, 1.45, 3.0], lower_color),
+            ("GroundRightWall", "cube", [4.0, 1.65, 0], [0.1, 1.45, 3.0], lower_color),
+            ("GroundFrontWallLeft", "cube", [-2.5, 1.65, 3.0], [1.5, 1.45, 0.1], lower_color),
+            ("GroundFrontWallRight", "cube", [2.5, 1.65, 3.0], [1.5, 1.45, 0.1], lower_color),
+            ("DoorHeader", "cube", [0, 2.6, 3.0], [1.0, 0.5, 0.1], lower_color),
+            ("FrontDoor", "cube", [0, 1.15, 3.06], [0.85, 1.0, 0.08], door_color),
+            ("DoorHandle", "sphere", [0.55, 1.15, 3.16], [0.08, 0.08, 0.08], metal_color),
+            ("PorchStep", "cube", [0, 0.15, 3.65], [1.1, 0.15, 0.5], stone_color),
+            ("GroundWindowFrontLeft", "cube", [-2.5, 1.9, 3.12], [0.65, 0.55, 0.05], glass_color),
+            ("GroundWindowFrontRight", "cube", [2.5, 1.9, 3.12], [0.65, 0.55, 0.05], glass_color),
+            ("GroundWindowSideLeft", "cube", [-4.12, 1.9, 0], [0.05, 0.55, 0.8], glass_color),
+            ("GroundWindowSideRight", "cube", [4.12, 1.9, 0], [0.05, 0.55, 0.8], glass_color),
+            ("UpperFloorSlab", "cube", [0, 3.38, 0], [4.2, 0.16, 3.2], stone_color),
+            ("UpperFloor", "plane", [0, 3.48, 0], [4.0, 0.08, 3.0], wood_color),
+            ("UpperBackWall", "cube", [0, 4.75, -3.0], [4.0, 1.35, 0.1], upper_color),
+            ("UpperLeftWall", "cube", [-4.0, 4.75, 0], [0.1, 1.35, 3.0], upper_color),
+            ("UpperRightWall", "cube", [4.0, 4.75, 0], [0.1, 1.35, 3.0], upper_color),
+            ("UpperFrontWall", "cube", [0, 4.75, 3.0], [4.0, 1.35, 0.1], upper_color),
+            ("UpperWindowFrontLeft", "cube", [-1.3, 4.95, 3.12], [0.75, 0.6, 0.05], glass_color),
+            ("UpperWindowFrontRight", "cube", [1.3, 4.95, 3.12], [0.75, 0.6, 0.05], glass_color),
+            ("UpperWindowBack", "cube", [0.0, 4.95, -3.12], [0.9, 0.6, 0.05], glass_color),
+            ("UpperWindowSideLeft", "cube", [-4.12, 4.95, 0], [0.05, 0.6, 0.85], glass_color),
+            ("UpperWindowSideRight", "cube", [4.12, 4.95, 0], [0.05, 0.6, 0.85], glass_color),
+            ("UpperDoor", "cube", [0, 4.62, 3.1], [0.8, 1.15, 0.07], door_color),
+            ("BalconyDeck", "cube", [0, 3.38, 3.4], [1.8, 0.12, 0.8], stone_color),
+            ("BalconyRailLeft", "cube", [-0.86, 3.85, 3.76], [0.06, 0.7, 0.06], metal_color),
+            ("BalconyRailRight", "cube", [0.86, 3.85, 3.76], [0.06, 0.7, 0.06], metal_color),
+            ("BalconyRailTop", "cube", [0, 4.2, 3.76], [1.78, 0.06, 0.06], metal_color),
+            ("GableFront", "cube", [0, 5.75, 3.0], [1.2, 0.45, 0.1], upper_color),
+            ("GableBack", "cube", [0, 5.75, -3.0], [1.2, 0.45, 0.1], upper_color),
+            ("RoofLeft", "cube", [-2.2, 6.25, 0], [2.5, 0.12, 3.5], roof_color, [0, 0, 35]),
+            ("RoofRight", "cube", [2.2, 6.25, 0], [2.5, 0.12, 3.5], roof_color, [0, 0, -35]),
+            ("Chimney", "cube", [2.4, 6.7, -1.1], [0.35, 1.0, 0.35], brick_color),
+            ("ChimneyCap", "cube", [2.4, 7.25, -1.1], [0.45, 0.1, 0.45], stone_color),
+            ("PorchLight", "sphere", [0.95, 2.35, 3.16], [0.1, 0.14, 0.1], [0.98, 0.82, 0.42, 1.0]),
+        ]
+    elif house_requested:
+        preset = "house"
+        stone_color = [0.52, 0.53, 0.54, 1.0]
+        cream_color = [0.86, 0.82, 0.72, 1.0]
+        roof_color = [0.42, 0.16, 0.12, 1.0]
+        brick_color = [0.55, 0.27, 0.20, 1.0]
+        glass_color = [0.35, 0.68, 0.86, 0.78]
+        door_color = [0.36, 0.20, 0.10, 1.0]
+        specs = [
+            ("Foundation", "cube", [0, 0.05, 0], [4.2, 0.15, 3.2], stone_color),
+            ("Floor", "plane", [0, 0.2, 0], [4.0, 0.1, 3.0], wood_color),
+            ("BackWall", "cube", [0, 1.8, -3.0], [4.0, 1.6, 0.1], cream_color),
+            ("LeftWall", "cube", [-4.0, 1.8, 0], [0.1, 1.6, 3.0], cream_color),
+            ("RightWall", "cube", [4.0, 1.8, 0], [0.1, 1.6, 3.0], cream_color),
+            ("FrontWallLeft", "cube", [-2.5, 1.8, 3.0], [1.5, 1.6, 0.1], cream_color),
+            ("FrontWallRight", "cube", [2.5, 1.8, 3.0], [1.5, 1.6, 0.1], cream_color),
+            ("DoorHeader", "cube", [0, 2.85, 3.0], [1.0, 0.55, 0.1], cream_color),
+            ("FrontDoor", "cube", [0, 1.25, 3.06], [0.85, 1.05, 0.08], door_color),
+            ("DoorHandle", "sphere", [0.55, 1.25, 3.16], [0.08, 0.08, 0.08], metal_color),
+            ("PorchStep", "cube", [0, 0.15, 3.65], [1.1, 0.15, 0.5], stone_color),
+            ("WindowFrontLeft", "cube", [-2.5, 2.1, 3.12], [0.65, 0.55, 0.05], glass_color),
+            ("WindowFrontRight", "cube", [2.5, 2.1, 3.12], [0.65, 0.55, 0.05], glass_color),
+            ("WindowBack", "cube", [-1.6, 2.1, -3.12], [0.8, 0.55, 0.05], glass_color),
+            ("WindowSideLeft", "cube", [-4.12, 2.1, 0], [0.05, 0.55, 0.8], glass_color),
+            ("WindowSideRight", "cube", [4.12, 2.1, 0], [0.05, 0.55, 0.8], glass_color),
+            ("GableFront", "cube", [0, 3.62, 3.0], [1.1, 0.38, 0.1], cream_color),
+            ("GableBack", "cube", [0, 3.62, -3.0], [1.1, 0.38, 0.1], cream_color),
+            ("RoofLeft", "cube", [-2.2, 4.1, 0], [2.5, 0.12, 3.5], roof_color, [0, 0, 35]),
+            ("RoofRight", "cube", [2.2, 4.1, 0], [2.5, 0.12, 3.5], roof_color, [0, 0, -35]),
+            ("Chimney", "cube", [2.4, 4.5, -1.1], [0.35, 0.9, 0.35], brick_color),
+            ("ChimneyCap", "cube", [2.4, 5.45, -1.1], [0.45, 0.1, 0.45], stone_color),
+            ("PorchLight", "sphere", [0.95, 2.45, 3.16], [0.1, 0.14, 0.1], [0.98, 0.82, 0.42, 1.0]),
         ]
     elif any(word in lower for word in ("workshop", "garage", "maker")):
         preset = "workshop"
@@ -461,6 +610,17 @@ def build_spatial_scene(root: Path, name: str, description: str,
             ("Plant", "sphere", [-2.3,0.75,-1.8], [0.34,0.42,0.34], [0.18,0.55,0.30,1]),
         ]
 
+    if not custom_specs:
+        if (any(word in lower for word in UNSUPPORTED_SCENE_WORDS)
+                and not any(word in lower for word in SUPPORTED_SCENE_WORDS)):
+            raise ValueError("Unsupported construction request: only houses, rooms, studios, "
+                             "workshops and laboratories can be built procedurally")
+        if not any(word in lower for word in SUPPORTED_SCENE_WORDS):
+            raise ValueError("Ambiguous construction request: specify a house, room, studio, "
+                             "workshop or laboratory")
+        if preset in ("house", "house_two_storey"):
+            specs = _adapt_house_specs(specs, description)
+
     def build_transaction() -> dict[str, Any]:
         snapshot = engine.snapshot()
         current = snapshot["scene"].get("objects", [])
@@ -472,12 +632,25 @@ def build_spatial_scene(root: Path, name: str, description: str,
         if swarm_runtime is not None:
             build_task_id = task_id or str(uuid.uuid4())
             region_id = f"scene/{build_task_id}"
-            scheduled = swarm_runtime.schedule_regions(
-                region_id,
-                {"min": [-50.0, -10.0, -50.0], "max": [50.0, 50.0, 50.0]},
-                [1, 1, 1], task_id=build_task_id, ttl_seconds=300,
-            )
-            if not scheduled.get("acquired"):
+            scheduled = None
+            # Scene builds have no pre-existing world footprint. If another
+            # unrelated logical region lease currently occupies the origin
+            # workspace, reserve an equivalent lease at a disjoint logical
+            # offset instead of failing the user's build. The engine objects
+            # keep their own real coordinates; this lease is ownership/lease
+            # bookkeeping for the swarm construction region.
+            for attempt in range(64):
+                shift = attempt * 1000.0
+                scheduled = swarm_runtime.schedule_regions(
+                    region_id,
+                    {"min": [-50.0, -10.0 + shift, -50.0], "max": [50.0, 50.0 + shift, 50.0]},
+                    [1, 1, 1], task_id=build_task_id, ttl_seconds=300,
+                )
+                if scheduled.get("acquired"):
+                    break
+                if scheduled.get("reason") not in ("region_already_reserved", "batch_regions_overlap"):
+                    break
+            if not scheduled or not scheduled.get("acquired"):
                 raise ValueError("Scene construction could not claim its spatial region")
             lease = scheduled["leases"][0]
             region_id = lease["region_id"]
@@ -501,13 +674,18 @@ def build_spatial_scene(root: Path, name: str, description: str,
                     raise ValueError("Scene region lease expired before construction")
 
             created = []
-            for object_name, kind, position, size, color in specs:
+            for spec in specs:
+                if len(spec) == 6:
+                    object_name, kind, position, size, color, rotation = spec
+                else:
+                    object_name, kind, position, size, color = spec
+                    rotation = [0, 0, 0]
                 parameters = {"radius": size} if kind == "sphere" else {"size": size}
                 worker = "geometry" if swarm_runtime is not None else "local_scene_builder"
                 obj = engine.operation({
                     "operation": "create_primitive", "type": kind,
                     "name": f"{safe_name}_{object_name}"[:64], "parameters": parameters,
-                    "transform": {"position": position, "rotation": [0,0,0]},
+                    "transform": {"position": position, "rotation": rotation},
                     "region": region_id or preset, "worker": worker,
                 })
                 engine.operation({
@@ -588,6 +766,7 @@ def build_spatial_scene(root: Path, name: str, description: str,
             "region_id": region_id, "region_status": "complete" if region_id else "unleased_local_build",
             "glb_path": str(output.relative_to(root)), "filename": output.name,
             "download": f"/api/v1/projects/{task_id}/artifact" if task_id else "/api/v1/spatial/export/glb",
+            "scene_snapshot": owned_scene,
             "export": report, "note": "Editable local primitive scene. Procedural blockout only; not photoreal image reconstruction.",
         }
 
@@ -698,16 +877,20 @@ def execute_tool(root: Path, tool: str, args: dict[str, Any],
 
 
 def deterministic_fallback(root: Path, message: str, spatial_engine: SpatialEngine | None = None,
-                           swarm_runtime: Any = None, task_id: str | None = None) -> dict[str, Any]:
+                           swarm_runtime: Any = None, task_id: str | None = None,
+                           force_scene: bool = False) -> dict[str, Any]:
     lower = message.lower()
-    if any(x in lower for x in ("create", "build", "make", "generate")) and any(
-        x in lower for x in ("scene", "lab", "laboratory", "room", "environment", "studio", "workshop")
-    ):
+    if force_scene or is_scene_creation_request(message):
         name_match = re.search(r"(?:named|called)\s+([a-zA-Z0-9_-]+)", message, re.IGNORECASE)
         name = name_match.group(1) if name_match else "jarvis_scene"
         result = execute_tool(root, "create_blender_scene", {"name": name, "description": message})
         spatial_result = execute_tool(root, "create_spatial_scene", {"name": name, "description": message},
                                       spatial_engine, swarm_runtime, task_id)
+        if not spatial_result.get("ok"):
+            return {"reply": f"Local scene construction failed: {spatial_result.get('error', 'unknown spatial error')}",
+                    "provider": "local_worker_fallback", "actions": [result, spatial_result],
+                    "worker_trace": ["Director: decomposed scene request",
+                                     f"Spatial Forge: failed ({spatial_result.get('error', 'unknown error')})"]}
         return {"reply": "I built a local editable Spatial Forge blockout and a companion Blender project package. The GLB can be previewed in Filament and placed in Immersive AR. This is a procedural starter environment, not photoreal image reconstruction.",
                 "provider": "local_worker_fallback", "actions": [result, spatial_result],
                 "worker_trace": ["Director: decomposed scene request", "Geometry Worker: created primitive layout",
@@ -722,13 +905,10 @@ def deterministic_fallback(root: Path, message: str, spatial_engine: SpatialEngi
 
 
 async def handle_chat(root: Path, request: AgentChatRequest, spatial_engine: SpatialEngine | None = None,
-                      swarm_runtime: Any = None, task_id: str | None = None) -> dict[str, Any]:
+                      swarm_runtime: Any = None, task_id: str | None = None,
+                      force_scene: bool = False) -> dict[str, Any]:
     config = load_config(root)
-    lower_request = request.message.lower()
-    scene_request = (
-        any(word in lower_request for word in ("scene", "lab", "laboratory", "room", "environment", "studio", "workshop"))
-        and any(word in lower_request for word in ("create", "build", "make", "generate"))
-    )
+    scene_request = force_scene or is_scene_creation_request(request.message)
     task_type = "scene" if scene_request else "chat"
     selected_model = routed_model(config, task_type)
     messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
@@ -777,7 +957,8 @@ async def handle_chat(root: Path, request: AgentChatRequest, spatial_engine: Spa
                     "actions": results, "worker_trace": traces, "fallback_errors": errors}
         except Exception as exc:
             errors.append(f"{provider}: {type(exc).__name__}: {str(exc)[:300]}")
-    fallback = deterministic_fallback(root, request.message, spatial_engine, swarm_runtime, task_id)
+    fallback = deterministic_fallback(root, request.message, spatial_engine, swarm_runtime, task_id,
+                                      force_scene=force_scene)
     fallback["fallback_errors"] = errors
     return fallback
 

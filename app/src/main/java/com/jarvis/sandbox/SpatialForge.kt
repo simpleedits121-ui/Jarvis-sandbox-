@@ -66,7 +66,8 @@ private data class ForgeProject(
     val validationError: String?,
     val createdAt: Long,
     val objectCount: Int?,
-    val skeletonJoints: Int?
+    val skeletonJoints: Int?,
+    val hasScene: Boolean
 )
 
 private data class ForgeHistory(
@@ -239,7 +240,8 @@ private fun parseForgeProject(j: JSONObject): ForgeProject? {
         validationError = nullableString(j, "validation_error"),
         createdAt = j.optLong("created_at", 0L),
         objectCount = artifact?.optInt("object_count")?.takeIf { artifact.has("object_count") },
-        skeletonJoints = j.optInt("skeleton_joints", 0).takeIf { it > 0 }
+        skeletonJoints = j.optInt("skeleton_joints", 0).takeIf { it > 0 },
+        hasScene = j.optBoolean("has_scene", false) || j.optJSONObject("scene") != null
     )
 }
 
@@ -267,7 +269,7 @@ fun SpatialForgeScreen(
 ) {
     val requestScope = remember { WorkerRequestScope() }
     DisposableEffect(requestScope) { onDispose { requestScope.cancel() } }
-    var goal by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Construct a Rem-inspired humanoid blockout") }
+    var goal by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Build a modern house with pitched roof, door and windows") }
     var status by remember { mutableStateOf("Connecting to local Spatial Forge worker…") }
     var objects by remember { mutableStateOf(listOf<ForgePart>()) }
     var selectedObjectId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
@@ -294,36 +296,40 @@ fun SpatialForgeScreen(
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameText by remember { mutableStateOf("") }
 
+    fun applyScenePayload(j: JSONObject, updateStatus: Boolean = false) {
+        val scene = j.optJSONObject("scene")
+        val arr = scene?.optJSONArray("objects")
+        val parsed = (0 until minOf(arr?.length() ?: 0, 512)).mapNotNull { i ->
+            arr?.optJSONObject(i)?.let { parseForgePart(it) }
+        }
+        objects = parsed
+        totalSceneObjects = arr?.length() ?: 0
+        sceneId = nullableString(scene ?: JSONObject(), "scene_id") ?: "main"
+        sceneVersion = scene?.optInt("version", 1) ?: 1
+        if (selectedObjectId != null && parsed.none { it.id == selectedObjectId }) {
+            selectedObjectId = null
+        }
+        val ev = j.optJSONArray("recent_events")
+        events = (0 until (ev?.length() ?: 0)).mapNotNull { i ->
+            ev?.optJSONObject(i)?.let { "${it.optString("worker")}: ${it.optString("detail")}" }
+        }.takeLast(12).reversed()
+        sceneError = null
+        if (updateStatus) {
+            status = if (totalSceneObjects > parsed.size) {
+                "Local scene loaded • showing latest ${parsed.size} of $totalSceneObjects components"
+            } else {
+                "Local scene loaded • ${parsed.size} editable components"
+            }
+        }
+    }
+
     fun refreshScene(showLoading: Boolean = true, updateStatus: Boolean = true) {
         if (showLoading) sceneLoading = true
         thread {
             val r = runCatching { agentHttp(workerUrl, "/api/v1/spatial/scene", workerToken, "GET", requestScope = requestScope) }
             requestScope.postMain {
                 r.onSuccess { j ->
-                    val scene = j.optJSONObject("scene")
-                    val arr = scene?.optJSONArray("objects")
-                    val parsed = (0 until minOf(arr?.length() ?: 0, 512)).mapNotNull { i ->
-                        arr?.optJSONObject(i)?.let { parseForgePart(it) }
-                    }
-                    objects = parsed
-                    totalSceneObjects = arr?.length() ?: 0
-                    sceneId = nullableString(scene ?: JSONObject(), "scene_id") ?: "main"
-                    sceneVersion = scene?.optInt("version", 1) ?: 1
-                    if (selectedObjectId != null && parsed.none { it.id == selectedObjectId }) {
-                        selectedObjectId = null
-                    }
-                    val ev = j.optJSONArray("recent_events")
-                    events = (0 until (ev?.length() ?: 0)).mapNotNull { i ->
-                        ev?.optJSONObject(i)?.let { "${it.optString("worker")}: ${it.optString("detail")}" }
-                    }.takeLast(12).reversed()
-                    sceneError = null
-                    if (updateStatus) {
-                        status = if (totalSceneObjects > parsed.size) {
-                            "Local scene loaded • showing latest ${parsed.size} of $totalSceneObjects components"
-                        } else {
-                            "Local scene loaded • ${parsed.size} editable components"
-                        }
-                    }
+                    applyScenePayload(j, updateStatus)
                 }.onFailure {
                     sceneError = "Worker unavailable: ${it.message ?: "network error"}"
                     status = "Worker unavailable: ${it.message ?: "network error"}"
@@ -567,22 +573,39 @@ fun SpatialForgeScreen(
     fun build() {
         if (busy) return
         busy = true
-        status = "Construction workers are building..."
+        status = "Swarm construction workflow running..."
         thread {
             val r = runCatching {
-                agentHttp(workerUrl, "/api/v1/spatial/nano-build", workerToken, "POST", JSONObject().put("goal", goal), requestScope = requestScope)
+                agentHttp(
+                    workerUrl, "/api/v1/agent/chat", workerToken, "POST",
+                    JSONObject().put("message", goal), requestScope = requestScope
+                )
             }
             requestScope.postMain {
                 r.onSuccess { j ->
                     previewGlbPath = null
                     undoStack = emptyList()
                     redoStack = emptyList()
-                    val result = j.optJSONObject("result")
-                    status = "Build complete • ${result?.optInt("created", 0)} components created."
+                    val workflow = j.optJSONObject("workflow")
+                    if (workflow == null) {
+                        status = "Build failed: chat workflow returned no project"
+                    } else {
+                        val projectId = workflow.optString("project_id", "")
+                        val validationError = nullableString(workflow, "validation_error")
+                        val objectCount = workflow.optInt("object_count", 0)
+                        val completed = workflow.optString("status") == "completed" && workflow.optBoolean("has_scene", false)
+                        if (projectId.isNotBlank()) selectedProjectId = projectId
+                        status = if (completed) {
+                            "Build complete • $objectCount components • project ${projectId.take(8)}"
+                        } else {
+                            "Build incomplete: ${validationError ?: workflow.optString("status", "unknown")}"
+                        }
+                    }
                     yaw = -0.55f; pitch = 0.12f; zoom = 1f
                 }.onFailure { status = "Build failed: ${it.message}" }
                 busy = false
                 refreshScene(showLoading = false, updateStatus = false)
+                refreshProjects()
             }
         }
     }
@@ -590,27 +613,53 @@ fun SpatialForgeScreen(
     fun openProject(project: ForgeProject) {
         if (openingProjectId != null) return
         selectedProjectId = project.projectId
-        val filename = project.artifactFilename
-        if (filename.isNullOrBlank()) {
-            status = "Project ${project.projectId} has no GLB artifact to reopen"
-            return
-        }
         openingProjectId = project.projectId
-        status = "Downloading ${project.artifactFilename}…"
+        status = "Opening ${project.projectId.take(16)}…"
+        val encodedId = java.net.URLEncoder.encode(project.projectId, "UTF-8")
         thread {
-            val result = runCatching {
-                downloadProjectGlb(workerUrl, workerToken, project.projectId, workspace, requestScope)
+            val openResult = runCatching {
+                agentHttp(
+                    workerUrl, "/api/v1/projects/$encodedId/open", workerToken, "POST",
+                    JSONObject(), requestScope = requestScope
+                )
             }
             requestScope.postMain {
-                result.onSuccess { file ->
-                    previewGlbPath = file.absolutePath
-                    previewLabel = "PROJECT GLB • ${project.projectId.take(16)}"
-                    status = "Reopened ${project.artifactFilename} • ${formatBytes(file.length())} in app-private storage"
+                openResult.onSuccess { j ->
+                    val snapshot = j.optJSONObject("snapshot") ?: JSONObject()
+                    applyScenePayload(snapshot, updateStatus = false)
+                    previewGlbPath = null
+                    selectedObjectId = null
+                    undoStack = emptyList()
+                    redoStack = emptyList()
                     panelTab = "scene"
-                }.onFailure {
-                    status = "Project reopen failed: ${it.message ?: "download error"}"
+                    val count = j.optInt("object_count", objects.size)
+                    status = "Project ${project.projectId.take(8)} opened • $count editable components"
+                    openingProjectId = null
+                }.onFailure { openError ->
+                    val filename = project.artifactFilename
+                    if (filename.isNullOrBlank()) {
+                        status = "Project reopen failed: ${openError.message ?: "no editable scene or GLB artifact"}"
+                        openingProjectId = null
+                    } else {
+                        status = "No editable scene snapshot; downloading ${filename}…"
+                        thread {
+                            val fallback = runCatching {
+                                downloadProjectGlb(workerUrl, workerToken, project.projectId, workspace, requestScope)
+                            }
+                            requestScope.postMain {
+                                fallback.onSuccess { file ->
+                                    previewGlbPath = file.absolutePath
+                                    previewLabel = "PROJECT GLB • ${project.projectId.take(16)}"
+                                    status = "Reopened ${filename} • ${formatBytes(file.length())} as GLB preview (no editable scene)"
+                                    panelTab = "scene"
+                                }.onFailure {
+                                    status = "Project reopen failed: ${it.message ?: "download error"}"
+                                }
+                                openingProjectId = null
+                            }
+                        }
+                    }
                 }
-                openingProjectId = null
             }
         }
     }
@@ -925,8 +974,11 @@ fun SpatialForgeScreen(
                                     add(formatBytes(project.artifactSize))
                                     project.objectCount?.let { add("$it objects") }
                                     project.skeletonJoints?.let { add("$it joints") }
+                                    if (project.hasScene) add("editable scene")
                                 }.joinToString(" • ")
                                 Text("GLB: $filename • $extras", color = Color(0xFF55D6FF), fontSize = 10.sp)
+                            } else if (project.hasScene) {
+                                Text("Editable scene snapshot • no GLB artifact attached", color = Color(0xFF55D6FF), fontSize = 10.sp)
                             } else {
                                 Text("No GLB artifact attached", color = Color(0xFFFFC28A), fontSize = 10.sp)
                             }
@@ -937,14 +989,14 @@ fun SpatialForgeScreen(
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Button(
                                     onClick = { openProject(project) },
-                                    enabled = !filename.isNullOrBlank() && openingProjectId == null,
+                                    enabled = (project.hasScene || !filename.isNullOrBlank()) && openingProjectId == null,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                 ) {
                                     if (isOpening) {
                                         CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 2.dp)
                                         Spacer(Modifier.width(6.dp))
                                     }
-                                    Text(if (isOpening) "Opening…" else "Reopen GLB", fontSize = 10.sp)
+                                    Text(if (isOpening) "Opening…" else if (project.hasScene) "Open Scene" else "Reopen GLB", fontSize = 10.sp)
                                 }
                                 Spacer(Modifier.width(8.dp))
                                 Text(

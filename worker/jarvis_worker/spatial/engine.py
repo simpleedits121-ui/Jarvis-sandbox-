@@ -73,6 +73,92 @@ class SpatialEngine:
         return {"scene":copy.deepcopy(self.scene),"recent_events":copy.deepcopy(self.log["events"][-80:]),
                 "engine":"local_spatial_v1","neural_inference":False}
     @_serialized
+    def activate_project_scene(self, project_id: str, scene: dict[str, Any]) -> dict[str, Any]:
+        """Atomically replace the active editable scene with a validated project snapshot."""
+        if (not isinstance(project_id, str) or not project_id
+                or project_id in (".", "..") or "/" in project_id or "\\" in project_id
+                or Path(project_id).name != project_id):
+            raise ValueError("Invalid project ID for scene activation")
+        if not isinstance(scene, dict) or not isinstance(scene.get("objects"), list):
+            raise ValueError("Invalid project scene snapshot")
+        raw_objects = scene["objects"]
+        if len(raw_objects) > MAX_SCENE_OBJECTS:
+            raise ValueError(f"Project scene exceeds the {MAX_SCENE_OBJECTS} object limit")
+        objects = []
+        seen_ids = set()
+        allowed = ALLOWED | {"terrain_chunk"}
+        for raw in raw_objects:
+            if not isinstance(raw, dict):
+                raise ValueError("Invalid object in project scene snapshot")
+            obj = copy.deepcopy(raw)
+            object_id = obj.get("id")
+            if not isinstance(object_id, str) or not object_id or object_id in seen_ids:
+                raise ValueError("Invalid or duplicate object id in project scene snapshot")
+            seen_ids.add(object_id)
+            if obj.get("type") not in allowed:
+                raise ValueError("Unsupported object type in project scene snapshot")
+            transform = obj.get("transform")
+            if not isinstance(transform, dict):
+                transform = {}
+            transform = dict(transform)
+            transform["position"] = _finite_vector(
+                transform.get("position"), [0, 0, 0], "position", -100000, 100000)
+            transform["rotation"] = _finite_vector(
+                transform.get("rotation"), [0, 0, 0], "rotation", -360000, 360000)
+            obj["transform"] = transform
+            obj["scale"] = _finite_vector(
+                obj.get("scale"), [1, 1, 1], "scale", 0.001, 100, absolute=True)
+            obj["name"] = str(obj.get("name") or "Object")[:64]
+            material = obj.get("material") if isinstance(obj.get("material"), dict) else {}
+            color = material.get("base_color", [0.65, 0.72, 0.82, 1.0])
+            if not isinstance(color, (list, tuple)) or len(color) not in (3, 4):
+                color = [0.65, 0.72, 0.82, 1.0]
+            channels = []
+            for channel in color:
+                if isinstance(channel, bool):
+                    channel = 0.7
+                try:
+                    channel = float(channel)
+                except (TypeError, ValueError, OverflowError):
+                    channel = 0.7
+                if not math.isfinite(channel):
+                    channel = 0.7
+                channels.append(max(0.0, min(1.0, channel)))
+            if len(channels) == 3:
+                channels.append(1.0)
+            roughness = material.get("roughness", 0.7)
+            if isinstance(roughness, bool):
+                roughness = 0.7
+            try:
+                roughness = float(roughness)
+            except (TypeError, ValueError, OverflowError):
+                roughness = 0.7
+            if not math.isfinite(roughness):
+                roughness = 0.7
+            obj["material"] = {
+                "base_color": channels,
+                "roughness": max(0.0, min(1.0, roughness)),
+            }
+            obj["region"] = str(obj.get("region") or "general")
+            if obj["type"] == "terrain_chunk" and not isinstance(obj.get("parameters"), dict):
+                raise ValueError("Invalid terrain parameters in project scene snapshot")
+            objects.append(obj)
+        version = scene.get("version", 1)
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            version = 1
+        self.scene = {
+            "scene_id": project_id,
+            "project_id": project_id,
+            "version": version,
+            "objects": objects,
+        }
+        self.log = {"events": []}
+        self._event("project_loader", "activate_project",
+                    f"Activated editable scene for project {project_id} ({len(objects)} objects)")
+        self._save()
+        return copy.deepcopy(self.scene)
+
+    @_serialized
     def transaction(self, action):
         """Run a multi-step scene mutation atomically; restore scene and log on failure."""
         before_scene=copy.deepcopy(self.scene)
