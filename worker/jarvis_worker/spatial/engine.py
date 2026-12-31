@@ -72,6 +72,18 @@ class SpatialEngine:
     def snapshot(self):
         return {"scene":copy.deepcopy(self.scene),"recent_events":copy.deepcopy(self.log["events"][-80:]),
                 "engine":"local_spatial_v1","neural_inference":False}
+    @_serialized
+    def transaction(self, action):
+        """Run a multi-step scene mutation atomically; restore scene and log on failure."""
+        before_scene=copy.deepcopy(self.scene)
+        before_log=copy.deepcopy(self.log)
+        try:
+            return action()
+        except Exception:
+            self.scene=before_scene
+            self.log=before_log
+            self._save()
+            raise
     def _event(self,worker,action,detail,obj=None):
         self.log["events"].append({"id":str(uuid.uuid4()),"time":time.time(),"worker":worker,
             "action":action,"detail":detail,"object_id":obj,"state":"completed"})
@@ -158,6 +170,31 @@ class SpatialEngine:
             self.scene["objects"].append(obj); self.scene["version"]+=1
             self._event(worker,"place",f"Placed {typ} {name}",obj["id"])
             self._save(); return obj
+        if kind == "duplicate":
+            oid=op.get("object_id")
+            src=next((x for x in self.scene["objects"] if isinstance(x, dict) and x.get("id")==oid),None)
+            if not src: raise ValueError("Object not found")
+            if len(self.scene["objects"]) >= MAX_SCENE_OBJECTS:
+                raise ValueError(f"Scene object limit reached ({MAX_SCENE_OBJECTS})")
+            clone=copy.deepcopy(src)
+            clone["id"]=str(uuid.uuid4())
+            clone["name"]=str(op.get("name") or f"{str(src.get('name','Object'))[:56]} Copy")[:64]
+            tr=op.get("transform")
+            if isinstance(tr, dict) and tr:
+                base_transform=clone.get("transform") if isinstance(clone.get("transform"),dict) else {}
+                base_transform=copy.deepcopy(base_transform)
+                if "position" in tr:
+                    base_transform["position"]=_finite_vector(tr["position"],[0,0,0],"position",-100000,100000)
+                if "rotation" in tr:
+                    base_transform["rotation"]=_finite_vector(tr["rotation"],[0,0,0],"rotation",-360000,360000)
+                clone["transform"]=base_transform
+            if "scale" in op:
+                clone["scale"]=_finite_vector(op.get("scale"),[1,1,1],"scale",0.001,100,absolute=True)
+            worker=op.get("worker","builder")
+            self._created_metadata(clone,worker)
+            self.scene["objects"].append(clone); self.scene["version"]+=1
+            self._event(worker,"duplicate",f"duplicate {clone['name']}",clone["id"])
+            self._save(); return clone
         if kind in ("transform","assign_material","rename","delete"):
             oid=op.get("object_id")
             obj=next((x for x in self.scene["objects"] if isinstance(x, dict) and x.get("id")==oid),None)
@@ -178,6 +215,8 @@ class SpatialEngine:
                     validated["rotation"]=_finite_vector(tr["rotation"],[0,0,0],"rotation",-360000,360000)
                 base_transform.update(validated)
                 obj["transform"]=base_transform
+                if "scale" in tr:
+                    obj["scale"]=_finite_vector(tr["scale"],obj.get("scale",[1,1,1]),"scale",0.001,100,absolute=True)
             elif kind=="assign_material":
                 mat=op.get("material",{})
                 if not isinstance(mat, dict):
@@ -239,16 +278,24 @@ class SpatialEngine:
         ]
         if len(self.scene["objects"]) + len(specs) > MAX_SCENE_OBJECTS:
             raise ValueError(f"Scene needs {len(specs)} free object slots; only {MAX_SCENE_OBJECTS - len(self.scene['objects'])} remain")
-        for worker,detail in stages:
-            self._event(worker,"inspect" if worker in ("surveyor","inspector") else "construct",detail)
-            if worker=="structural_builder":
-                for n,t,pos,sc,reg in specs[:7]:
-                    made.append(self.operation({"operation":"create_primitive","type":t,"name":n,
-                       "parameters":{"size":sc},"transform":{"position":pos,"rotation":[0,0,0]},"region":reg,"worker":worker}))
-            if worker=="detail_workers":
-                for n,t,pos,sc,reg in specs[7:]:
-                    made.append(self.operation({"operation":"create_primitive","type":t,"name":n,
-                       "parameters":{"radius":sc},"transform":{"position":pos,"rotation":[0,0,0]},"region":reg,"worker":worker}))
+        before_scene=copy.deepcopy(self.scene)
+        before_log=copy.deepcopy(self.log)
+        try:
+            for worker,detail in stages:
+                self._event(worker,"inspect" if worker in ("surveyor","inspector") else "construct",detail)
+                if worker=="structural_builder":
+                    for n,t,pos,sc,reg in specs[:7]:
+                        made.append(self.operation({"operation":"create_primitive","type":t,"name":n,
+                           "parameters":{"size":sc},"transform":{"position":pos,"rotation":[0,0,0]},"region":reg,"worker":worker}))
+                if worker=="detail_workers":
+                    for n,t,pos,sc,reg in specs[7:]:
+                        made.append(self.operation({"operation":"create_primitive","type":t,"name":n,
+                           "parameters":{"radius":sc},"transform":{"position":pos,"rotation":[0,0,0]},"region":reg,"worker":worker}))
+        except Exception:
+            self.scene=before_scene
+            self.log=before_log
+            self._save()
+            raise
         return {"created":len(made),"objects":made,"events":self.log["events"][-len(stages):],
                 "note":"Editable low-cost blockout; not a finished anatomical character or neural reconstruction."}
 

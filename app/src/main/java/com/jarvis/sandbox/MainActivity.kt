@@ -243,7 +243,7 @@ fun SandboxApp(workspace: File) {
                     "Agent" -> AgentScreen(workerUrl = workerUrl, workerToken = workerToken)
                     "Local AI" -> BoxCompanionScreen()
                     "Swarm" -> SwarmDashboard(workerUrl = workerUrl, workerToken = workerToken)
-                    "Spatial" -> SpatialForgeScreen(workerUrl = workerUrl, workerToken = workerToken, onExportGlb = { callback -> downloadSpatialGlb(workerUrl, workerToken, workspace, callback) })
+                    "Spatial" -> SpatialForgeScreen(workerUrl = workerUrl, workerToken = workerToken, workspace = workspace, onExportGlb = { callback -> downloadSpatialGlb(workerUrl, workerToken, workspace, callback) })
                     "Spatial OS" -> SpatialOSScreen(
                         modelPath = File(workspace, "jarvis_spatial_scene.glb").absolutePath,
                         onExit = { page = "Home" },
@@ -254,7 +254,7 @@ fun SandboxApp(workspace: File) {
                                 "Agent" -> AgentScreen(workerUrl = workerUrl, workerToken = workerToken)
                                 "Local AI" -> BoxCompanionScreen()
                                 "Swarm" -> SwarmDashboard(workerUrl = workerUrl, workerToken = workerToken)
-                                "Spatial Forge" -> SpatialForgeScreen(workerUrl = workerUrl, workerToken = workerToken, onExportGlb = { callback -> downloadSpatialGlb(workerUrl, workerToken, workspace, callback) })
+                                "Spatial Forge" -> SpatialForgeScreen(workerUrl = workerUrl, workerToken = workerToken, workspace = workspace, onExportGlb = { callback -> downloadSpatialGlb(workerUrl, workerToken, workspace, callback) })
                                 "Files" -> FilesScreen(workspace, refresh,
                                     onImport = { importLauncher.launch(arrayOf("*/*")) },
                                     onSelect = { selectedFile = it })

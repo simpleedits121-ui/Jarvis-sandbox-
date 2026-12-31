@@ -322,6 +322,11 @@ def test_end_to_end_local_model_skill_swarm_region_geometry_and_project(monkeypa
     assert not any(item["region_id"] == region_id for item in SWARM.region_leases())
     downloaded = client.get(f"/api/v1/projects/{workflow['project_id']}/artifact")
     assert downloaded.status_code == 200 and downloaded.content[:4] == b"glTF"
+    import struct
+    json_length = struct.unpack_from("<I", downloaded.content, 12)[0]
+    document = json.loads(downloaded.content[20:20 + json_length].decode().strip())
+    assert len(document["nodes"]) == 1
+    assert document["nodes"][0]["name"].endswith("_Workbench")
     artifact_path = APP_ROOT / project["artifact"]["path"]
     artifact_path.write_bytes(b"corrupt")
     tampered = client.get(f"/api/v1/projects/{workflow['project_id']}/artifact")
@@ -568,6 +573,31 @@ def test_character_forge_generates_real_local_glb_and_obj():
 
 def test_character_forge_rejects_unknown_preset():
     assert client.post("/api/v1/character/generate", json={"character": "unknown"}).status_code == 400
+
+
+def test_character_forge_artifact_is_discoverable_and_reopenable_as_project():
+    from jarvis_worker.main import APP_ROOT, PROJECTS
+
+    response = client.post("/api/v1/character/generate", json={"character": "rem-inspired"})
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    job_id = payload["job_id"]
+    project = PROJECTS.get(job_id)
+    assert project is not None
+    assert project["project_type"] == "character"
+    assert project["status"] == "completed"
+    assert project["artifact"]["filename"] == "jarvis_rem_character.glb"
+    assert project["artifact"]["sha256"]
+    assert project["skeleton_joints"] == 17
+    listed = client.get("/api/v1/projects").json()["projects"]
+    assert any(row.get("project_id") == job_id for row in listed)
+    downloaded = client.get(f"/api/v1/projects/{job_id}/artifact")
+    assert downloaded.status_code == 200
+    assert downloaded.content[:4] == b"glTF"
+    assert downloaded.content == (APP_ROOT / project["artifact"]["path"]).read_bytes()
+    # The character-specific rigging export endpoint remains unchanged.
+    direct = client.get(f"/api/v1/character/{job_id}/jarvis_rem_character.glb")
+    assert direct.status_code == 200 and direct.content == downloaded.content
 
 
 def test_character_forge_v07_exports_skinned_humanoid_glb():

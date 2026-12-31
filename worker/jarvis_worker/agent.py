@@ -461,101 +461,139 @@ def build_spatial_scene(root: Path, name: str, description: str,
             ("Plant", "sphere", [-2.3,0.75,-1.8], [0.34,0.42,0.34], [0.18,0.55,0.30,1]),
         ]
 
-    snapshot = spatial_engine.snapshot() if spatial_engine is not None else engine.snapshot()
-    current = snapshot["scene"].get("objects", [])
-    if len(current) + len(specs) > 512:
-        raise ValueError(f"Scene needs {len(specs)} free object slots; only {512-len(current)} remain")
+    def build_transaction() -> dict[str, Any]:
+        snapshot = engine.snapshot()
+        current = snapshot["scene"].get("objects", [])
+        if len(current) + len(specs) > 512:
+            raise ValueError(f"Scene needs {len(specs)} free object slots; only {512-len(current)} remain")
 
-    region_id = None
-    lease_id = None
-    if swarm_runtime is not None:
-        task_id = task_id or str(uuid.uuid4())
-        region_id = f"scene/{task_id}"
-        scheduled = swarm_runtime.schedule_regions(
-            region_id,
-            {"min": [-50.0, -10.0, -50.0], "max": [50.0, 50.0, 50.0]},
-            [1, 1, 1], task_id=task_id, ttl_seconds=300,
-        )
-        if not scheduled.get("acquired"):
-            raise ValueError("Scene construction could not claim its spatial region")
-        lease = scheduled["leases"][0]
-        region_id = lease["region_id"]
-        lease_id = lease["lease_id"]
-        claimed = swarm_runtime.update_region_progress(
-            "geometry", region_id, lease_id, "claimed", 0, "Scene geometry region assigned"
-        )
-        if not claimed.get("updated"):
-            swarm_runtime.release_region_lease("geometry", region_id, lease_id)
-            raise ValueError("Scene region progress could not be initialized")
-
-    try:
+        region_id = None
+        lease_id = None
         if swarm_runtime is not None:
-            building = swarm_runtime.update_region_progress(
-                "geometry", region_id, lease_id, "building", 1,
-                "Geometry skill started bounded primitive construction",
+            build_task_id = task_id or str(uuid.uuid4())
+            region_id = f"scene/{build_task_id}"
+            scheduled = swarm_runtime.schedule_regions(
+                region_id,
+                {"min": [-50.0, -10.0, -50.0], "max": [50.0, 50.0, 50.0]},
+                [1, 1, 1], task_id=build_task_id, ttl_seconds=300,
             )
-            if not building.get("updated"):
-                raise ValueError("Scene region lease expired before construction")
+            if not scheduled.get("acquired"):
+                raise ValueError("Scene construction could not claim its spatial region")
+            lease = scheduled["leases"][0]
+            region_id = lease["region_id"]
+            lease_id = lease["lease_id"]
+            claimed = swarm_runtime.update_region_progress(
+                "geometry", region_id, lease_id, "claimed", 0, "Scene geometry region assigned"
+            )
+            if not claimed.get("updated"):
+                swarm_runtime.release_region_lease("geometry", region_id, lease_id)
+                raise ValueError("Scene region progress could not be initialized")
 
-        created = []
-        for object_name, kind, position, size, color in specs:
-            parameters = {"radius": size} if kind == "sphere" else {"size": size}
-            worker = "geometry" if swarm_runtime is not None else "local_scene_builder"
-            obj = engine.operation({
-                "operation": "create_primitive", "type": kind,
-                "name": f"{safe_name}_{object_name}"[:64], "parameters": parameters,
-                "transform": {"position": position, "rotation": [0,0,0]},
-                "region": region_id or preset, "worker": worker,
-            })
-            engine.operation({
-                "operation": "assign_material", "object_id": obj["id"],
-                "material": {"base_color": list(color), "roughness": 0.58},
-                "worker": "appearance" if swarm_runtime is not None else "local_material_worker",
-            })
-            created.append(obj)
+        staging: Path | None = None
+        output: Path | None = None
+        try:
+            if swarm_runtime is not None:
+                building = swarm_runtime.update_region_progress(
+                    "geometry", region_id, lease_id, "building", 1,
+                    "Geometry skill started bounded primitive construction",
+                )
+                if not building.get("updated"):
+                    raise ValueError("Scene region lease expired before construction")
 
-        scene = engine.snapshot()["scene"]
-        artifact_suffix = re.sub(r"[^A-Za-z0-9_-]", "", task_id or "")[:48]
-        filename = f"jarvis_spatial_scene_{artifact_suffix}.glb" if artifact_suffix else "jarvis_spatial_scene.glb"
-        output = root / "outputs" / filename
-        report = export_scene(scene, output)
-        header = output.read_bytes()[:12]
-        if (len(header) != 12 or header[:4] != b"glTF"
-                or int.from_bytes(header[4:8], "little") != 2
-                or int.from_bytes(header[8:12], "little") != output.stat().st_size):
-            raise ValueError("GLB export failed structural validation")
-        if swarm_runtime is not None:
-            ready = swarm_runtime.update_region_progress(
-                "geometry", region_id, lease_id, "ready", 100,
-                f"Validated GLB export with {report['objects']} objects",
-            )
-            if not ready.get("updated"):
-                raise ValueError("Scene region could not record validated geometry")
-            complete = swarm_runtime.update_region_progress(
-                "geometry", region_id, lease_id, "complete", 100,
-                "Editable scene and GLB passed structural validation",
-            )
-            if not complete.get("updated"):
-                raise ValueError("Scene region completion could not be persisted")
-    except Exception:
-        if swarm_runtime is not None and lease_id:
-            swarm_runtime.update_region_progress(
-                "geometry", region_id, lease_id, "blocked", 1,
-                "Scene construction or export validation failed; retry may rebuild the region",
-            )
-        raise
-    finally:
-        if swarm_runtime is not None and lease_id:
-            swarm_runtime.release_region_lease("geometry", region_id, lease_id)
-    return {
-        "type": "spatial_scene", "preset": preset, "name": safe_name,
-        "created_objects": len(created), "total_objects": len(scene.get("objects", [])),
-        "region_id": region_id, "region_status": "complete" if region_id else "unleased_local_build",
-        "glb_path": str(output.relative_to(root)), "filename": output.name,
-        "download": f"/api/v1/projects/{task_id}/artifact" if task_id else "/api/v1/spatial/export/glb",
-        "export": report, "note": "Editable local primitive scene. Procedural blockout only; not photoreal image reconstruction.",
-    }
+            created = []
+            for object_name, kind, position, size, color in specs:
+                parameters = {"radius": size} if kind == "sphere" else {"size": size}
+                worker = "geometry" if swarm_runtime is not None else "local_scene_builder"
+                obj = engine.operation({
+                    "operation": "create_primitive", "type": kind,
+                    "name": f"{safe_name}_{object_name}"[:64], "parameters": parameters,
+                    "transform": {"position": position, "rotation": [0,0,0]},
+                    "region": region_id or preset, "worker": worker,
+                })
+                engine.operation({
+                    "operation": "assign_material", "object_id": obj["id"],
+                    "material": {"base_color": list(color), "roughness": 0.58},
+                    "worker": "appearance" if swarm_runtime is not None else "local_material_worker",
+                })
+                created.append(obj)
 
+            # Export only the objects created by this build. Older projects in the
+            # shared scene must never leak geometry into a new project artifact.
+            created_ids = {str(obj["id"]) for obj in created}
+            full_scene = engine.snapshot()["scene"]
+            owned_objects = [obj for obj in full_scene.get("objects", [])
+                             if isinstance(obj, dict) and str(obj.get("id")) in created_ids]
+            if len(owned_objects) != len(created):
+                raise ValueError("Project isolation check failed: build-owned objects are missing")
+            owned_scene = {
+                "scene_id": full_scene.get("scene_id", "main"),
+                "version": full_scene.get("version", 1),
+                "objects": owned_objects,
+            }
+            artifact_suffix = re.sub(r"[^A-Za-z0-9_-]", "", task_id or "")[:48]
+            if artifact_suffix:
+                filename = f"jarvis_spatial_scene_{artifact_suffix}.glb"
+            else:
+                filename = f"jarvis_spatial_scene_{safe_name}_{uuid.uuid4().hex[:8]}.glb"
+            output = root / "outputs" / filename
+            output.parent.mkdir(parents=True, exist_ok=True)
+            staging = output.with_name(f".{output.stem}.{uuid.uuid4().hex}.building.glb")
+            report = export_scene(owned_scene, staging)
+            header = staging.read_bytes()[:12]
+            if (len(header) != 12 or header[:4] != b"glTF"
+                    or int.from_bytes(header[4:8], "little") != 2
+                    or int.from_bytes(header[8:12], "little") != staging.stat().st_size
+                    or report.get("objects") != len(owned_objects)):
+                raise ValueError("GLB export failed structural validation")
+            if swarm_runtime is not None:
+                ready = swarm_runtime.update_region_progress(
+                    "geometry", region_id, lease_id, "ready", 100,
+                    f"Validated GLB export with {report['objects']} objects",
+                )
+                if not ready.get("updated"):
+                    raise ValueError("Scene region could not record validated geometry")
+                complete = swarm_runtime.update_region_progress(
+                    "geometry", region_id, lease_id, "complete", 100,
+                    "Editable scene and GLB passed structural validation",
+                )
+                if not complete.get("updated"):
+                    raise ValueError("Scene region completion could not be persisted")
+            staging.replace(output)
+            staging = None
+        except Exception:
+            if staging is not None:
+                try:
+                    staging.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if swarm_runtime is not None and lease_id:
+                swarm_runtime.update_region_progress(
+                    "geometry", region_id, lease_id, "blocked", 1,
+                    "Scene construction or export validation failed; retry may rebuild the region",
+                )
+            raise
+        finally:
+            if staging is not None:
+                try:
+                    staging.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if swarm_runtime is not None and lease_id:
+                swarm_runtime.release_region_lease("geometry", region_id, lease_id)
+        return {
+            "type": "spatial_scene", "preset": preset, "name": safe_name,
+            "created_objects": len(created),
+            "total_objects": len(full_scene.get("objects", [])),
+            "exported_objects": len(owned_objects),
+            "region_id": region_id, "region_status": "complete" if region_id else "unleased_local_build",
+            "glb_path": str(output.relative_to(root)), "filename": output.name,
+            "download": f"/api/v1/projects/{task_id}/artifact" if task_id else "/api/v1/spatial/export/glb",
+            "export": report, "note": "Editable local primitive scene. Procedural blockout only; not photoreal image reconstruction.",
+        }
+
+    # Serialize and roll back the whole build: a failed validation or export must
+    # leave neither partial scene objects nor a stray artifact behind.
+    return engine.transaction(build_transaction)
 
 def _execute_tool_impl(root: Path, tool: str, args: dict[str, Any],
                        spatial_engine: SpatialEngine | None = None,

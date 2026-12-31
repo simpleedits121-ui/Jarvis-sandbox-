@@ -698,7 +698,27 @@ def character_generate(req: CharacterGenerateRequest, authorization: str | None 
     files = []
     for filename in report["files"] + ["jarvis_rem_character_report.json"]:
         files.append({"filename": filename, "download": f"/api/v1/character/{stem}/{filename}"})
+    # Register the generated GLB in the existing project catalog so Character
+    # Forge outputs are discoverable and previewable from Spatial Forge without
+    # changing the character downloads or rigging data.
+    glb_path = target / "jarvis_rem_character.glb"
+    artifact = {
+        "filename": glb_path.name, "path": str(glb_path.relative_to(APP_ROOT)),
+        "size": glb_path.stat().st_size, "sha256": sha256_file(glb_path),
+        "source": "character_forge",
+    }
+    PROJECTS.save({
+        "project_id": stem, "goal": f"Character Forge: {req.character}",
+        "status": "completed", "reasoning_mode": "character_forge_procedural",
+        "project_type": "character", "character": req.character,
+        "artifact": artifact, "validation_error": None,
+        "files": [row["filename"] for row in files],
+        "skeleton_joints": report.get("skeleton_joints", 0),
+        "triangles": report.get("triangles", 0),
+        "created_at": int(time.time()),
+    })
     return {"status": "generated", "job_id": stem, "report": report, "files": files,
+            "artifact": artifact, "project_id": stem,
             "note": "Offline procedural starter generated. This is a blockout asset, not final cinematic character art."}
 
 @app.get("/api/v1/character/{job_id}/{filename}")

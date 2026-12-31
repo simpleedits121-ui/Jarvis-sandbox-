@@ -341,3 +341,36 @@ def test_spatial_glb_export_contains_editable_objects_and_materials(tmp_path):
     assert all("POSITION" in mesh["primitives"][0]["attributes"] for mesh in document["meshes"])
     assert all("NORMAL" in mesh["primitives"][0]["attributes"] for mesh in document["meshes"])
     assert all("indices" in mesh["primitives"][0] for mesh in document["meshes"])
+
+
+def test_transform_supports_scale_and_duplicate_preserves_material(tmp_path):
+    engine = SpatialEngine(tmp_path)
+    obj = engine.operation({
+        "operation": "create_primitive", "type": "sphere", "name": "Lamp",
+        "parameters": {"radius": [0.2, 0.3, 0.2]},
+        "transform": {"position": [1, 2, 3], "rotation": [0, 0, 0]},
+    })
+    engine.operation({
+        "operation": "assign_material", "object_id": obj["id"],
+        "material": {"base_color": [0.8, 0.2, 0.1, 1], "roughness": 0.25},
+    })
+    scaled = engine.operation({
+        "operation": "transform", "object_id": obj["id"],
+        "transform": {"scale": [0.4, 0.5, 0.6], "rotation": [0, 45, 0]},
+    })
+    assert scaled["scale"] == [0.4, 0.5, 0.6]
+    assert scaled["transform"]["rotation"] == [0, 45, 0]
+    clone = engine.operation({
+        "operation": "duplicate", "object_id": obj["id"], "name": "Lamp Copy",
+    })
+    assert clone["id"] != obj["id"] and clone["name"] == "Lamp Copy"
+    assert clone["scale"] == [0.4, 0.5, 0.6]
+    assert clone["material"] == {"base_color": [0.8, 0.2, 0.1, 1], "roughness": 0.25}
+    assert len(engine.snapshot()["scene"]["objects"]) == 2
+    with pytest.raises(ValueError, match="finite numbers"):
+        engine.operation({
+            "operation": "transform", "object_id": obj["id"],
+            "transform": {"scale": [1, float("nan"), 1]},
+        })
+    with pytest.raises(ValueError, match="Object not found"):
+        engine.operation({"operation": "duplicate", "object_id": "missing"})
