@@ -300,3 +300,283 @@ def test_house_interpretation_applies_dimensions_materials_and_rejects_unsupport
     with pytest.raises(ValueError, match="between 2 and 20 meters"):
         build_spatial_scene(tmp_path, "Huge", "Build a 40x40 house", engine)
     assert len(engine.snapshot()["scene"]["objects"]) == result["created_objects"]
+
+
+def test_planner_house_precedence_and_multi_storey_partitions(tmp_path):
+    from jarvis_worker.agent import plan_spatial_scene
+
+    house = plan_spatial_scene("Build a house with a garage and 3 bedrooms")
+    assert house["preset"] == "house"
+    assert house["floors"] == 1 and house["rooms"] == 3
+    names = [spec["name"] for spec in house["specs"]]
+    assert len(names) == 27
+    assert "Garage" not in " ".join(names) and "Workbench" not in names
+    assert "RoomPartition1Back" in names
+    assert "RoomPartition2Front" in names
+
+    for floors, preset in ((3, "house_3_storey"), (6, "house_6_storey")):
+        planned = plan_spatial_scene(f"Build a {floors}-storey house with 4 bedrooms")
+        assert planned["preset"] == preset
+        assert planned["floors"] == floors and planned["rooms"] == 4
+        labels = [spec["name"] for spec in planned["specs"]]
+        for level in range(1, floors - 1):
+            assert any(label.startswith(f"Level{level}") for label in labels)
+        assert any(label.startswith("Upper") for label in labels)
+        assert "RoofLeft" in labels
+        assert any(label == "RoomPartition1Back" for label in labels)
+        assert any(label.startswith("UpperRoomPartition1") for label in labels)
+
+    with pytest.raises(ValueError, match="1 to 8 rooms"):
+        plan_spatial_scene("Build a house with 9 bedrooms")
+    with pytest.raises(ValueError, match="1 to 6 floors"):
+        plan_spatial_scene("Build a 7-storey house")
+
+    # Three storeys round-trips through geometry validation and GLB export.
+    engine = SpatialEngine(tmp_path)
+    result = build_spatial_scene(tmp_path, "TallHouse", "Build a 3-storey house with 4 bedrooms", engine)
+    assert result["preset"] == "house_3_storey"
+    labels = [obj["name"] for obj in result["scene_snapshot"]["objects"]]
+    assert len(labels) == result["created_objects"]
+    assert any("Level1" in label for label in labels) and any("Upper" in label for label in labels)
+    assert max(obj["transform"]["position"][1] for obj in result["scene_snapshot"]["objects"]) > 8.0
+    doc = _glb_document(tmp_path / result["glb_path"])
+    assert len(doc["nodes"]) == result["created_objects"]
+
+
+def test_planner_natural_language_arrangements_round_trip(tmp_path):
+    from jarvis_worker.agent import plan_spatial_scene
+
+    grid = plan_spatial_scene("Arrange 6 cubes in a grid")
+    assert grid["preset"] == "custom_arrangement"
+    assert len(grid["specs"]) == 6
+    assert {spec["type"] for spec in grid["specs"]} == {"cube"}
+    assert len({spec["position"][0] for spec in grid["specs"]}) == 3
+    assert len({spec["position"][2] for spec in grid["specs"]}) == 2
+    assert len({tuple(spec["color"]) for spec in grid["specs"]}) > 1
+
+    stack = plan_spatial_scene("Create 4 spheres and stack them as a tower")
+    heights = [spec["position"][1] for spec in stack["specs"]]
+    assert heights == sorted(heights) and len(set(heights)) == 4
+    assert {spec["type"] for spec in stack["specs"]} == {"sphere"}
+
+    row = plan_spatial_scene("Place 5 cylinders in a row")
+    xs = [spec["position"][0] for spec in row["specs"]]
+    assert len(xs) == 5 and xs == sorted(xs) and len(set(xs)) == 5
+    assert {spec["type"] for spec in row["specs"]} == {"cylinder"}
+    assert all(spec["rotation"] == [0, 0, 0] and spec["roughness"] == pytest.approx(0.58)
+               for spec in row["specs"])
+
+    with pytest.raises(ValueError, match="1 to 32"):
+        plan_spatial_scene("Arrange 33 cubes")
+
+    engine = SpatialEngine(tmp_path)
+    result = build_spatial_scene(tmp_path, "Grid", "Arrange 6 boxes in a grid", engine)
+    assert result["created_objects"] == 6
+    assert len(engine.snapshot()["scene"]["objects"]) == 6
+    assert len(_glb_document(tmp_path / result["glb_path"])["nodes"]) == 6
+
+
+def test_custom_objects_rotation_roughness_and_parent_hierarchy_round_trip(tmp_path):
+    from jarvis_worker.agent import plan_spatial_scene, validate_scene_geometry
+    from jarvis_worker.spatial.export import validate_glb
+
+    engine = SpatialEngine(tmp_path)
+    objects = [
+        {"name": "Door", "type": "cube", "position": [2, 1, 0], "size": [0.6, 1.2, 0.1],
+         "rotation": [0, 90, 0], "roughness": 0.25, "parent": "Frame"},
+        {"name": "Frame", "type": "cube", "position": [1, 1, 0], "size": [1.0, 1.4, 0.2],
+         "rotation": [0, 45, 0], "roughness": 0.9},
+        {"name": "Handle", "type": "sphere", "position": [2, 1, 0.2], "size": [0.1, 0.1, 0.1],
+         "parent": "Door"},
+    ]
+    planned = plan_spatial_scene("A custom doorway", objects)
+    assert [spec["name"] for spec in planned["specs"]] == ["Frame", "Door", "Handle"]
+    assert "parent" not in planned["specs"][0]
+    assert planned["specs"][1]["parent"] == "Frame"
+    assert planned["specs"][2]["parent"] == "Door"
+    assert planned["specs"][1]["rotation"] == [0, 90, 0]
+    assert planned["specs"][1]["roughness"] == pytest.approx(0.25)
+
+    result = build_spatial_scene(tmp_path, "Entry", "A custom doorway", engine, objects)
+    snapshot = result["scene_snapshot"]
+    assert validate_scene_geometry(snapshot, "custom_local_model_layout")["objects"] == 3
+    by_name = {obj["name"]: obj for obj in snapshot["objects"]}
+    assert by_name["Entry_Door"]["parent"] == by_name["Entry_Frame"]["id"]
+    assert by_name["Entry_Handle"]["parent"] == by_name["Entry_Door"]["id"]
+    assert by_name["Entry_Frame"].get("parent") is None
+    assert by_name["Entry_Frame"]["material"]["roughness"] == pytest.approx(0.9)
+    assert by_name["Entry_Door"]["material"]["roughness"] == pytest.approx(0.25)
+    assert by_name["Entry_Door"]["transform"]["rotation"] == [0, 90, 0]
+
+    report = validate_glb(tmp_path / result["glb_path"], expected_objects=3)
+    assert report["objects"] == 3
+    doc = _glb_document(tmp_path / result["glb_path"])
+    assert doc["scenes"][0]["nodes"] == [0]
+    frame, door, handle = doc["nodes"]
+    assert frame["name"] == "Entry_Frame" and frame["children"] == [1]
+    assert door["name"] == "Entry_Door" and door["children"] == [2]
+    assert "children" not in handle
+    assert frame["translation"] == pytest.approx([1.0, 1.0, 0.0], abs=1e-5)
+    assert door["translation"] == pytest.approx([0.70710678, 0.0, 0.70710678], abs=1e-5)
+    assert door["scale"] == pytest.approx([0.6, 1.2 / 1.4, 0.5], abs=1e-5)
+    assert door["rotation"] == pytest.approx([0.0, 0.38268343, 0.0, 0.92387953], abs=1e-5)
+    assert handle["translation"] == pytest.approx([-2.0, 0.0, 0.0], abs=1e-5)
+    assert handle["scale"] == pytest.approx([0.1 / 0.6, 0.1 / 1.2, 1.0], abs=1e-5)
+    assert handle["rotation"] == pytest.approx([0.0, -0.70710678, 0.0, 0.70710678], abs=1e-5)
+
+    # Corrupt hierarchies are rejected by planning, scene validation and export.
+    for bad, message in (
+        ([{"name": "A", "parent": "Missing"}], "parent not found"),
+        ([{"name": "A", "parent": "A"}], "own parent"),
+        ([{"name": "A", "parent": "B"}, {"name": "B", "parent": "A"}], "cycle"),
+        ([{"name": "A", "parent": 7}], "Invalid custom object parent"),
+        ([{"name": "A", "parent": "  "}], "Invalid custom object parent"),
+        ([{"name": "Dup", "type": "cube"}, {"name": "Dup", "type": "cube"},
+          {"name": "C", "parent": "Dup"}], "Ambiguous custom object parent"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            plan_spatial_scene("custom", bad)
+
+    corrupt = json.loads(json.dumps(snapshot))
+    corrupt["objects"][1]["parent"] = "missing-parent-id"
+    with pytest.raises(ValueError, match="missing parent"):
+        validate_scene_geometry(corrupt, "custom_local_model_layout")
+    from jarvis_worker.spatial.export import export_scene
+    with pytest.raises(ValueError, match="missing parent"):
+        export_scene(corrupt, tmp_path / "bad_parent.glb")
+
+    restart = SpatialEngine(tmp_path)
+    restored = restart.snapshot()["scene"]
+    assert restored["objects"][1]["parent"] == restored["objects"][0]["id"]
+
+
+def test_scene_engine_parent_operations_maintain_hierarchy_consistency(tmp_path):
+    engine = SpatialEngine(tmp_path)
+    first = engine.operation({"operation": "create_primitive", "type": "cube", "name": "Post",
+                              "parameters": {"size": [0.2, 1, 0.2]}})
+    second = engine.operation({"operation": "create_primitive", "type": "cube", "name": "Sign",
+                               "parameters": {"size": [0.6, 0.4, 0.1]}})
+    with pytest.raises(ValueError, match="own parent"):
+        engine.operation({"operation": "set_parent", "object_id": first["id"], "parent": first["id"]})
+    with pytest.raises(ValueError, match="not found"):
+        engine.operation({"operation": "set_parent", "object_id": first["id"], "parent": "missing"})
+    with pytest.raises(ValueError, match="Invalid parent reference"):
+        engine.operation({"operation": "set_parent", "object_id": first["id"], "parent": 5})
+    linked = engine.operation({"operation": "set_parent", "object_id": second["id"],
+                               "parent": first["id"], "worker": "geometry"})
+    assert linked["parent"] == first["id"]
+    assert linked["updated_by"] == "geometry"
+    with pytest.raises(ValueError, match="cycle"):
+        engine.operation({"operation": "set_parent", "object_id": first["id"], "parent": second["id"]})
+    assert engine.snapshot()["scene"]["objects"][0]["parent"] is None
+    engine.operation({"operation": "delete", "object_id": first["id"]})
+    remaining = engine.snapshot()["scene"]["objects"]
+    assert len(remaining) == 1 and remaining[0]["id"] == second["id"]
+    assert remaining[0]["parent"] is None
+
+    # Project snapshots reject self, missing and cyclic parent references.
+    base = engine.snapshot()["scene"]["objects"][0]
+    for parent, message in (("child-id", "own parent"), ("ghost", "missing parent")):
+        corrupt = {"scene_id": "main", "version": 1,
+                   "objects": [{**base, "id": "child-id", "parent": parent}]}
+        with pytest.raises(ValueError, match=message):
+            engine.activate_project_scene("project-x", corrupt)
+    cyclic = {"scene_id": "main", "version": 1, "objects": [
+        {**base, "id": "a-id", "parent": "b-id"},
+        {**base, "id": "b-id", "parent": "a-id"},
+    ]}
+    with pytest.raises(ValueError, match="cycle"):
+        engine.activate_project_scene("project-x", cyclic)
+    assert engine.snapshot()["scene"]["objects"][0]["id"] == second["id"]
+
+
+def test_glb_validator_rejects_structural_corruption(tmp_path):
+    from jarvis_worker.spatial.export import validate_glb
+
+    engine = SpatialEngine(tmp_path)
+    result = build_spatial_scene(tmp_path, "Valid", "build a workshop", engine)
+    source = tmp_path / result["glb_path"]
+    expected = result["created_objects"]
+    validated = validate_glb(source, expected_objects=expected)
+    assert validated["objects"] == expected and validated["has_uvs"] is True
+    with pytest.raises(ValueError, match="does not match expected"):
+        validate_glb(source, expected_objects=expected + 1)
+
+    raw = source.read_bytes()
+    json_length = struct.unpack_from("<I", raw, 12)[0]
+    rest = raw[20 + json_length:]
+
+    def rewrite(mutate, name):
+        document = json.loads(raw[20:20 + json_length].decode("utf-8").strip())
+        mutate(document)
+        chunk = json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        while len(chunk) % 4:
+            chunk += b" "
+        total = 12 + 8 + len(chunk) + len(rest)
+        target = tmp_path / name
+        target.write_bytes(raw[:4] + struct.pack("<II", 2, total)
+                           + struct.pack("<II", len(chunk), 0x4E4F534A) + chunk + rest)
+        return target
+
+    bad_magic = tmp_path / "bad_magic.glb"
+    bad_magic.write_bytes(b"xxxx" + raw[4:])
+    with pytest.raises(ValueError, match="magic"):
+        validate_glb(bad_magic)
+    truncated = tmp_path / "truncated.glb"
+    truncated.write_bytes(raw[:-4])
+    with pytest.raises(ValueError, match="length"):
+        validate_glb(truncated)
+
+    def bad_uv(doc):
+        primitive = doc["meshes"][0]["primitives"][0]
+        primitive["attributes"]["TEXCOORD_0"] = primitive["attributes"]["POSITION"]
+
+    def bad_accessor(doc):
+        doc["accessors"][0]["byteOffset"] = 3
+
+    def bad_material(doc):
+        doc["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"] = [2.0, 0.0, 0.0, 1.0]
+
+    def bad_roughness(doc):
+        doc["materials"][0]["pbrMetallicRoughness"]["roughnessFactor"] = -0.5
+
+    def bad_buffer(doc):
+        doc["buffers"][0]["byteLength"] += 400
+
+    def bad_mesh(doc):
+        doc["meshes"][0]["primitives"][0]["material"] = 999
+
+    def self_child(doc):
+        doc["nodes"][0]["children"] = [0]
+
+    def cycle(doc):
+        doc["nodes"][0]["children"] = [1]
+        doc["nodes"][1]["children"] = [0]
+        doc["scenes"][0]["nodes"] = [0]
+
+    def multiple_parents(doc):
+        doc["nodes"][0]["children"] = [1]
+        doc["nodes"][2]["children"] = [1]
+        doc["scenes"][0]["nodes"] = [0, 2]
+
+    def orphan(doc):
+        doc["scenes"][0]["nodes"] = [0]
+
+    def non_positive_scale(doc):
+        doc["nodes"][0]["scale"] = [0.0, 1.0, 1.0]
+
+    for mutate, name, message in (
+        (bad_uv, "bad_uv.glb", "texture coordinates"),
+        (bad_accessor, "bad_accessor.glb", "aligned"),
+        (bad_material, "bad_material.glb", "base color"),
+        (bad_roughness, "bad_roughness.glb", "roughness"),
+        (bad_buffer, "bad_buffer.glb", "BIN chunk"),
+        (bad_mesh, "bad_mesh.glb", "invalid material"),
+        (self_child, "self_child.glb", "invalid children"),
+        (cycle, "cycle.glb", "cycle"),
+        (multiple_parents, "multiple_parents.glb", "multiple parents"),
+        (orphan, "orphan.glb", "orphaned nodes"),
+        (non_positive_scale, "non_positive_scale.glb", "non-positive scale"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            validate_glb(rewrite(mutate, name))

@@ -2659,3 +2659,343 @@ def test_project_lifecycle_edit_isolation_and_sync_rollback(monkeypatch):
     assert PROJECTS.get_scene(a_id) == before_scene
     assert client.get("/api/v1/spatial/scene").json()["scene"]["objects"][0]["name"] != "ShouldRollBack"
     monkeypatch.setattr(PROJECTS, "save", real_save)
+
+
+def test_workflow_builds_custom_parented_objects_and_exports_hierarchy(monkeypatch):
+    import json
+    import struct
+    from jarvis_worker import agent
+    from jarvis_worker.main import APP_ROOT, PROJECTS, SWARM
+
+    for lease in list(SWARM.region_leases()):
+        SWARM.release_region_lease(lease["agent_id"], lease["region_id"], lease["lease_id"])
+    agent.save_config(APP_ROOT, {
+        "local_base_url": "http://127.0.0.1:8080/v1", "local_model": "test-adapter",
+    })
+
+    async def test_model(_base, _model, _key, _messages):
+        return json.dumps({
+            "reply": "Parented sign assembly planned.",
+            "actions": [{"tool": "create_spatial_scene", "arguments": {
+                "name": "parented_sign", "description": "A hanging sign on a post",
+                "objects": [
+                    {"name": "Sign", "type": "cube", "position": [1.5, 2.0, 0],
+                     "size": [0.8, 0.5, 0.1], "rotation": [0, 30, 0],
+                     "roughness": 0.3, "parent": "Post"},
+                    {"name": "Post", "type": "cube", "position": [1.0, 1.0, 0],
+                     "size": [0.2, 1.5, 0.2], "color": [0.3, 0.2, 0.1, 1]},
+                    {"name": "Finial", "type": "sphere", "position": [1.0, 2.65, 0],
+                     "size": [0.15, 0.15, 0.15], "parent": "Post"},
+                ],
+            }}],
+        })
+
+    monkeypatch.setattr(agent, "call_model", test_model)
+    monkeypatch.setattr(SWARM, "model_review", None)
+    response = client.post("/api/v1/agent/chat", json={
+        "message": "Create a custom hanging sign scene with a parented post",
+    })
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    workflow = payload["workflow"]
+    assert payload["provider"] == "local"
+    assert workflow["status"] == "completed", workflow
+    assert workflow["has_scene"] is True
+    scene = PROJECTS.get_scene(workflow["project_id"])
+    by_name = {obj["name"]: obj for obj in scene["objects"]}
+    assert set(by_name) == {"parented_sign_Post", "parented_sign_Sign", "parented_sign_Finial"}
+    post, sign, finial = (by_name["parented_sign_Post"], by_name["parented_sign_Sign"],
+                          by_name["parented_sign_Finial"])
+    assert post.get("parent") is None
+    assert sign["parent"] == post["id"]
+    assert finial["parent"] == post["id"]
+    assert sign["material"]["roughness"] == pytest.approx(0.3)
+    assert post["material"]["base_color"][:3] == pytest.approx([0.3, 0.2, 0.1])
+    assert sign["transform"]["rotation"] == [0, 30, 0]
+
+    downloaded = client.get(f"/api/v1/projects/{workflow['project_id']}/artifact")
+    assert downloaded.status_code == 200 and downloaded.content[:4] == b"glTF"
+    json_length = struct.unpack_from("<I", downloaded.content, 12)[0]
+    document = json.loads(downloaded.content[20:20 + json_length].decode().strip())
+    assert len(document["nodes"]) == 3
+    assert len(document["scenes"][0]["nodes"]) == 1
+    root_index = document["scenes"][0]["nodes"][0]
+    root = document["nodes"][root_index]
+    assert root["name"] == "parented_sign_Post"
+    child_names = {document["nodes"][index]["name"] for index in root["children"]}
+    assert child_names == {"parented_sign_Sign", "parented_sign_Finial"}
+    assert workflow["object_count"] == 3 and workflow["artifact"]["objects"] == 3
+    reopened = client.post(f"/api/v1/projects/{workflow['project_id']}/open")
+    assert reopened.status_code == 200
+    assert len(reopened.json()["snapshot"]["scene"]["objects"]) == 3
+
+
+def test_construction_workflow_rolls_back_on_region_appearance_and_lease_failures(monkeypatch):
+    import jarvis_worker.main as main_module
+    from jarvis_worker.agent import save_config
+    from jarvis_worker.main import APP_ROOT, OUTPUTS, PROJECTS, SPATIAL, SWARM
+
+    for lease in list(SWARM.region_leases()):
+        SWARM.release_region_lease(lease["agent_id"], lease["region_id"], lease["lease_id"])
+    save_config(APP_ROOT, {"local_base_url": "", "local_model": ""})
+    good = client.post("/api/v1/spatial/nano-build", json={"goal": "build a workshop"}).json()
+    assert good["ok"] is True, good
+    good_id = good["workflow"]["project_id"]
+    good_scene = PROJECTS.get_scene(good_id)
+    good_artifact = PROJECTS.get(good_id)["artifact"]
+    before_live = SPATIAL.snapshot()["scene"]
+    assert before_live["scene_id"] == good_id
+
+    def artifact_name(task_id):
+        suffix = "".join(ch for ch in task_id if ch.isalnum() or ch in "_-")[:48]
+        return f"jarvis_spatial_scene_{suffix}.glb"
+
+    # 1. Region construction fails before reaching ready; partial primitives and leases roll back.
+    real_update = SWARM.update_region_progress
+    def fail_ready(agent_id, region_id, lease_id, status, progress, note=None):
+        if agent_id == "geometry" and status == "ready":
+            raise RuntimeError("simulated region completion failure")
+        return real_update(agent_id, region_id, lease_id, status, progress, note)
+
+    monkeypatch.setattr(SWARM, "update_region_progress", fail_ready)
+    failed_region = client.post("/api/v1/spatial/nano-build", json={"goal": "build a house"}).json()
+    monkeypatch.setattr(SWARM, "update_region_progress", real_update)
+    assert failed_region["ok"] is False
+    region_workflow = failed_region["workflow"]
+    assert region_workflow["status"] == "incomplete"
+    assert region_workflow["has_scene"] is False
+    assert "simulated region completion failure" in (region_workflow["validation_error"] or "")
+    region_task_id = region_workflow["task_id"]
+    assert PROJECTS.get(region_workflow["project_id"])["artifact"] is None
+    assert PROJECTS.get_scene(region_workflow["project_id"]) is None
+    assert not (OUTPUTS / artifact_name(region_task_id)).exists()
+    assert SPATIAL.snapshot()["scene"] == before_live
+    assert not any(row["region_id"].startswith(f"scene/{region_task_id}")
+                   for row in SWARM.region_leases())
+    task = SWARM.get_task(region_task_id)
+    assert task["status"] == "blocked"
+    reports = {row["agent_id"]: row for row in task["subtasks"]}
+    assert reports["geometry"]["status"] == "blocked"
+    assert "simulated region completion failure" in reports["geometry"]["result"]
+    assert reports["appearance"]["status"] != "completed"
+    assert not any(row.get("task_id") == region_task_id and row.get("status") == "complete"
+                   for row in SWARM.list_region_work())
+
+    # 2. Appearance failure after mutating a material still rolls back the whole workflow.
+    def failing_appearance(plan, task_id):
+        first = next(row for row in SPATIAL.snapshot()["scene"]["objects"]
+                     if row["name"].endswith("_Foundation"))
+        SPATIAL.operation({
+            "operation": "assign_material", "object_id": first["id"],
+            "material": {"base_color": [1.0, 0.0, 0.0, 1.0], "roughness": 0.1},
+            "worker": "appearance",
+        })
+        raise RuntimeError("simulated appearance failure")
+
+    real_appearance = main_module._execute_scene_plan_appearance
+    monkeypatch.setattr(main_module, "_execute_scene_plan_appearance", failing_appearance)
+    failed_appearance = client.post("/api/v1/spatial/nano-build", json={"goal": "build a house"}).json()
+    monkeypatch.setattr(main_module, "_execute_scene_plan_appearance", real_appearance)
+    assert failed_appearance["ok"] is False
+    appearance_workflow = failed_appearance["workflow"]
+    assert appearance_workflow["status"] == "incomplete"
+    assert appearance_workflow["has_scene"] is False
+    assert "simulated appearance failure" in (appearance_workflow["validation_error"] or "")
+    appearance_task_id = appearance_workflow["task_id"]
+    assert PROJECTS.get(appearance_workflow["project_id"])["artifact"] is None
+    assert PROJECTS.get_scene(appearance_workflow["project_id"]) is None
+    assert not (OUTPUTS / artifact_name(appearance_task_id)).exists()
+    assert SPATIAL.snapshot()["scene"] == before_live
+    assert not any(row["region_id"].startswith(f"scene/{appearance_task_id}")
+                   for row in SWARM.region_leases())
+    assert list(OUTPUTS.glob(".*.quality.glb")) == []
+
+    # 3. Lease contention exhaustion reports a concrete failure without touching the scene.
+    real_batch = SWARM.acquire_region_batch
+    monkeypatch.setattr(SWARM, "acquire_region_batch",
+                        lambda claims: {"acquired": False, "reason": "batch_regions_overlap"})
+    failed_lease = client.post("/api/v1/spatial/nano-build", json={"goal": "build a house"}).json()
+    monkeypatch.setattr(SWARM, "acquire_region_batch", real_batch)
+    assert failed_lease["ok"] is False
+    lease_workflow = failed_lease["workflow"]
+    lease_task_id = lease_workflow["task_id"]
+    assert lease_workflow["status"] == "incomplete"
+    assert "could not claim independent spatial regions" in (lease_workflow["validation_error"] or "")
+    assert SPATIAL.snapshot()["scene"] == before_live
+    assert not any(row["region_id"].startswith(f"scene/{lease_task_id}")
+                   for row in SWARM.region_leases())
+    assert PROJECTS.get(lease_workflow["project_id"])["artifact"] is None
+    assert PROJECTS.get_scene(lease_workflow["project_id"]) is None
+
+    # 4. Quality stage cannot persist its result after export: the GLB is removed and scene rolls back.
+    from pathlib import Path
+
+    real_write = main_module.atomic_write_json
+    def failing_result_write(path, value):
+        if (Path(path).name.startswith("jarvis_scene_result_")
+                and isinstance(value, dict) and value.get("quality_complete")):
+            raise OSError("simulated quality result persistence failure")
+        return real_write(path, value)
+
+    monkeypatch.setattr(main_module, "atomic_write_json", failing_result_write)
+    failed_quality = client.post("/api/v1/spatial/nano-build", json={"goal": "build a house"}).json()
+    monkeypatch.setattr(main_module, "atomic_write_json", real_write)
+    assert failed_quality["ok"] is False
+    quality_workflow = failed_quality["workflow"]
+    quality_task_id = quality_workflow["task_id"]
+    assert quality_workflow["status"] == "incomplete"
+    assert quality_workflow["has_scene"] is False
+    assert "simulated quality result persistence failure" in (quality_workflow["validation_error"] or "")
+    assert not (OUTPUTS / artifact_name(quality_task_id)).exists()
+    assert SPATIAL.snapshot()["scene"] == before_live
+    assert PROJECTS.get(quality_workflow["project_id"])["artifact"] is None
+    assert PROJECTS.get_scene(quality_workflow["project_id"]) is None
+
+    # The previously completed project and its artifact remain intact after all failures.
+    assert PROJECTS.get(good_id)["status"] == "completed"
+    assert PROJECTS.get(good_id)["artifact"] == good_artifact
+    assert PROJECTS.get_scene(good_id) == good_scene
+
+
+def test_spatial_operations_scene_version_and_if_match_preconditions():
+    from jarvis_worker.agent import save_config
+    from jarvis_worker.main import APP_ROOT, PROJECTS, SWARM
+
+    for lease in list(SWARM.region_leases()):
+        SWARM.release_region_lease(lease["agent_id"], lease["region_id"], lease["lease_id"])
+    save_config(APP_ROOT, {"local_base_url": "", "local_model": ""})
+    built = client.post("/api/v1/spatial/nano-build", json={"goal": "build a workshop"}).json()
+    assert built["ok"] is True, built
+    project_id = built["workflow"]["project_id"]
+    scene = client.get("/api/v1/spatial/scene").json()["scene"]
+    assert scene["scene_id"] == project_id
+    start_version = scene["version"]
+    target = scene["objects"][0]["id"]
+
+    malformed = client.post("/api/v1/spatial/operations",
+                            json={"operation": "rename", "object_id": target, "name": "Bad"},
+                            headers={"If-Match": "not-a-version"})
+    assert malformed.status_code == 400
+    zero = client.post("/api/v1/spatial/operations",
+                       json={"operation": "rename", "object_id": target, "name": "Bad"},
+                       headers={"If-Match": "0"})
+    assert zero.status_code == 400
+    conflicting = client.post("/api/v1/spatial/operations",
+                              json={"operation": "rename", "object_id": target, "name": "Bad",
+                                    "scene_version": start_version},
+                              headers={"If-Match": str(start_version + 1)})
+    assert conflicting.status_code == 400
+    stale = client.post("/api/v1/spatial/operations",
+                        json={"operation": "rename", "object_id": target, "name": "Stale"},
+                        headers={"If-Match": f'"{start_version - 1}"'})
+    assert stale.status_code == 409
+    assert "version conflict" in stale.json()["detail"].lower()
+    assert client.get("/api/v1/spatial/scene").json()["scene"]["version"] == start_version
+
+    applied = client.post("/api/v1/spatial/operations",
+                          json={"operation": "rename", "object_id": target, "name": "Versioned"},
+                          headers={"If-Match": f'W/"v{start_version}"'})
+    assert applied.status_code == 200, applied.text
+    body = applied.json()
+    assert body["scene_version"] == start_version + 1
+    assert isinstance(body["project_version"], int) and body["project_version"] >= 2
+    assert PROJECTS.get(project_id)["artifact"]["scene_version"] == start_version + 1
+    assert PROJECTS.get_scene(project_id)["objects"][0]["name"] == "Versioned"
+
+    stale_body = client.post("/api/v1/spatial/operations", json={
+        "operation": "rename", "object_id": target, "name": "OldBody",
+        "scene_version": start_version,
+    })
+    assert stale_body.status_code == 409
+    live = client.get("/api/v1/spatial/scene").json()["scene"]
+    assert live["version"] == start_version + 1
+    assert live["objects"][0]["name"] == "Versioned"
+    assert PROJECTS.get_scene(project_id)["objects"][0]["name"] == "Versioned"
+
+
+def test_project_edit_refreshes_glb_artifact_and_rolls_back_on_export_failure(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    import struct
+    import jarvis_worker.main as main_module
+    from jarvis_worker.agent import save_config
+    from jarvis_worker.main import APP_ROOT, OUTPUTS, PROJECTS, SWARM
+    from jarvis_worker.spatial.export import validate_glb
+
+    for lease in list(SWARM.region_leases()):
+        SWARM.release_region_lease(lease["agent_id"], lease["region_id"], lease["lease_id"])
+    save_config(APP_ROOT, {"local_base_url": "", "local_model": ""})
+    built = client.post("/api/v1/spatial/nano-build", json={"goal": "build a house"}).json()
+    assert built["ok"] is True, built
+    project_id = built["workflow"]["project_id"]
+    artifact_before = PROJECTS.get(project_id)["artifact"]
+    scene = client.get("/api/v1/spatial/scene").json()["scene"]
+    object_count = len(scene["objects"])
+
+    def doc_from_bytes(raw):
+        json_length = struct.unpack_from("<I", raw, 12)[0]
+        return json.loads(raw[20:20 + json_length].decode("utf-8").strip())
+
+    before_doc = doc_from_bytes((APP_ROOT / artifact_before["path"]).read_bytes())
+    before_node = next(node for node in before_doc["nodes"] if node["name"].endswith("_FrontDoor"))
+    door = next(obj for obj in scene["objects"] if obj["name"].endswith("_FrontDoor"))
+
+    renamed = client.post("/api/v1/spatial/operations", json={
+        "operation": "rename", "object_id": door["id"], "name": "Project_EditedDoor",
+        "scene_version": scene["version"],
+    })
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["project_version"] >= 2
+    artifact_renamed = PROJECTS.get(project_id)["artifact"]
+    assert artifact_renamed["sha256"] != artifact_before["sha256"]
+    assert artifact_renamed["objects"] == object_count == artifact_renamed["object_count"]
+    assert artifact_renamed["scene_version"] == renamed.json()["scene_version"]
+
+    downloaded = client.get(f"/api/v1/projects/{project_id}/artifact")
+    assert downloaded.status_code == 200
+    assert hashlib.sha256(downloaded.content).hexdigest() == artifact_renamed["sha256"]
+    assert len(downloaded.content) == artifact_renamed["size"]
+    staged = tmp_path / "edited.glb"
+    staged.write_bytes(downloaded.content)
+    assert validate_glb(staged, expected_objects=object_count)["objects"] == object_count
+    renamed_doc = doc_from_bytes(downloaded.content)
+    renamed_node = next(node for node in renamed_doc["nodes"] if node["name"] == "Project_EditedDoor")
+    assert renamed_node["translation"] == pytest.approx(before_node["translation"], abs=1e-6)
+
+    moved = client.post("/api/v1/spatial/operations", json={
+        "operation": "transform", "object_id": door["id"],
+        "transform": {"position": [float(before_node["translation"][0]) + 0.5,
+                                   float(before_node["translation"][1]),
+                                   float(before_node["translation"][2])]},
+        "scene_version": renamed.json()["scene_version"],
+    })
+    assert moved.status_code == 200, moved.text
+    artifact_moved = PROJECTS.get(project_id)["artifact"]
+    assert artifact_moved["sha256"] not in (artifact_before["sha256"], artifact_renamed["sha256"])
+    downloaded_again = client.get(f"/api/v1/projects/{project_id}/artifact")
+    assert hashlib.sha256(downloaded_again.content).hexdigest() == artifact_moved["sha256"]
+    moved_doc = doc_from_bytes(downloaded_again.content)
+    moved_node = next(node for node in moved_doc["nodes"] if node["name"] == "Project_EditedDoor")
+    assert moved_node["translation"] == pytest.approx(
+        [before_node["translation"][0] + 0.5, before_node["translation"][1],
+         before_node["translation"][2]], abs=1e-5)
+
+    # Failed edit export restores snapshot, catalog metadata and the previous GLB artifact.
+    scene_before_failure = PROJECTS.get_scene(project_id)
+    live_before_failure = client.get("/api/v1/spatial/scene").json()["scene"]
+    other = next(obj for obj in scene_before_failure["objects"]
+                 if obj["name"].endswith("_BackWall"))
+    monkeypatch.setattr(main_module, "export_spatial_scene",
+                        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                            ValueError("simulated edit export failure")))
+    failed = client.post("/api/v1/spatial/operations", json={
+        "operation": "rename", "object_id": other["id"], "name": "ShouldNotStick",
+    })
+    assert failed.status_code == 400, failed.text
+    assert "simulated edit export failure" in failed.json()["detail"]
+    assert PROJECTS.get_scene(project_id) == scene_before_failure
+    assert PROJECTS.get(project_id)["artifact"] == artifact_moved
+    assert client.get("/api/v1/spatial/scene").json()["scene"] == live_before_failure
+    assert hashlib.sha256((APP_ROOT / artifact_moved["path"]).read_bytes()).hexdigest() == artifact_moved["sha256"]
+    assert list(OUTPUTS.glob(".*.edit.glb")) == []
+    assert list(OUTPUTS.glob(".*.backup")) == []

@@ -461,7 +461,9 @@ class SwarmRuntime:
                         result = future.result()
                     except Exception as exc:
                         subtask["status"] = "blocked"
-                        subtask["result"] = f"Agent execution failed: {type(exc).__name__}"
+                        detail = str(exc).strip()[:300]
+                        subtask["result"] = (f"Agent execution failed: {type(exc).__name__}"
+                                             + (f": {detail}" if detail else ""))
                         task["updated_at"] = int(time.time())
                         self.store.save_task(task)
                         self.store.add_message(task_id, agent_id, "orchestrator", subtask["result"])

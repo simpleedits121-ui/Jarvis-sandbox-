@@ -474,7 +474,7 @@ from .agent import (
     AgentChatRequest, AgentConfigRequest, ApprovalRequest, handle_chat, is_scene_creation_request,
     load_config, public_config, save_config, pending_dir, list_approvals,
     run_approved_action, probe_local_models, call_model, validate_local_model_url,
-    build_skill_registry, normalize_model_routes, routed_model,
+    build_skill_registry, normalize_model_routes, routed_model, validate_scene_geometry,
 )
 from .projects import ProjectCatalog
 
@@ -524,18 +524,56 @@ async def discover_agent_local_models(authorization: str | None = Header(default
     except (httpx.HTTPError, ValueError, TypeError) as exc:
         return {"available": False, "models": [], "count": 0, "error": type(exc).__name__}
 
+def _scene_task_paths(task_id: str) -> tuple[Path, Path]:
+    suffix = re.sub(r"[^A-Za-z0-9_-]", "", str(task_id))[:48] or "task"
+    return (OUTPUTS / f"jarvis_plan_{suffix}.json",
+            OUTPUTS / f"jarvis_scene_result_{suffix}.json")
+
+
+def _load_scene_task_json(path: Path) -> dict[str, Any] | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _blocked_swarm_detail(task: dict[str, Any] | None) -> str | None:
+    if not isinstance(task, dict):
+        return None
+    fallback = None
+    for item in task.get("subtasks", []):
+        if not (isinstance(item, dict) and item.get("status") == "blocked"
+                and isinstance(item.get("result"), str) and item["result"].strip()):
+            continue
+        detail = item["result"].strip()
+        if detail.startswith("Blocked because one or more prerequisite"):
+            fallback = fallback or detail
+            continue
+        return detail[:400]
+    return fallback[:400] if fallback else None
+
+
 async def _run_agent_chat_workflow(req: AgentChatRequest, force_scene: bool = False) -> dict[str, Any]:
-    """Single construction workflow shared by Agent Chat and Spatial Forge Build."""
+    """Construction workflow shared by Agent Chat and Spatial Forge Build.
+
+    The language step produces a structured construction plan (never geometry).
+    Swarm agents then perform the real work: the Geometry Agent claims disjoint
+    spatial regions and constructs primitives, the Appearance Agent assigns PBR
+    materials, and the Quality Agent validates and exports the GLB assembly.
+    """
     creation_request = force_scene or is_scene_creation_request(req.message)
     if not creation_request:
         return await handle_chat(APP_ROOT, req, spatial_engine=SPATIAL)
 
     task = SWARM.create_task(req.message)
+    task_id = task["task_id"]
+    plan_path, result_path = _scene_task_paths(task_id)
     workflow_failure = None
     try:
         result = await handle_chat(
             APP_ROOT, req, spatial_engine=SPATIAL, swarm_runtime=SWARM,
-            task_id=task["task_id"], force_scene=force_scene,
+            task_id=task_id, force_scene=force_scene, defer_scene=True,
         )
     except Exception as exc:
         workflow_failure = f"Construction failed: {type(exc).__name__}: {str(exc)[:300]}"
@@ -544,68 +582,187 @@ async def _run_agent_chat_workflow(req: AgentChatRequest, force_scene: bool = Fa
             "provider": "workflow_error", "actions": [],
             "worker_trace": [workflow_failure], "fallback_errors": [workflow_failure],
         }
-    spatial_action = next((action.get("result") for action in result.get("actions", [])
-                           if isinstance(action, dict) and isinstance(action.get("result"), dict)
-                           and action["result"].get("type") == "spatial_scene"), None)
-    artifact = None
-    validation_error = workflow_failure
-    if isinstance(spatial_action, dict):
-        relative = spatial_action.get("glb_path", "")
-        candidate = (APP_ROOT / str(relative)).resolve()
-        if APP_ROOT not in candidate.parents or not candidate.is_file():
-            validation_error = "Generated GLB is missing or outside the project workspace"
-        else:
-            header = candidate.read_bytes()[:12]
-            if (len(header) != 12 or header[:4] != b"glTF"
-                    or int.from_bytes(header[4:8], "little") != 2
-                    or int.from_bytes(header[8:12], "little") != candidate.stat().st_size):
-                validation_error = "Generated GLB failed structural validation"
-            else:
-                artifact = {
-                    "filename": candidate.name, "path": str(candidate.relative_to(APP_ROOT)),
-                    "size": candidate.stat().st_size,
-                    "sha256": sha256_file(candidate),
-                }
-    else:
-        failed_action = next((action for action in result.get("actions", [])
-                              if isinstance(action, dict) and action.get("ok") is False
-                              and action.get("error")), None)
-        detail = failed_action.get("error") if failed_action else None
-        validation_error = ("No spatial geometry skill produced a GLB artifact"
-                            + (f": {detail}" if detail else ""))
 
-    task_id = task["task_id"]
-    scene_snapshot = spatial_action.get("scene_snapshot") if isinstance(spatial_action, dict) else None
+    plan_action = next((action.get("result") for action in result.get("actions", [])
+                        if isinstance(action, dict) and isinstance(action.get("result"), dict)
+                        and action["result"].get("type") == "spatial_scene_plan"), None)
+    failed_action = next((action for action in result.get("actions", [])
+                          if isinstance(action, dict) and action.get("ok") is False
+                          and action.get("error")), None)
+    plan_error = None
+    if failed_action:
+        plan_error = f"Spatial construction plan failed: {failed_action.get('error')}"
+    elif not isinstance(plan_action, dict):
+        plan_error = "No spatial construction plan was produced for this request"
+
+    scene_checkpoint = SPATIAL.checkpoint()
+    build_scene_started = False
+    if isinstance(plan_action, dict):
+        specs = plan_action.get("specs")
+        if not isinstance(specs, list) or not specs:
+            plan_error = "Spatial construction plan contains no components"
+        else:
+            plan_record = {
+                "task_id": task_id,
+                "name": str(plan_action.get("name") or "jarvis_scene"),
+                "description": str(plan_action.get("description") or req.message)[:1000],
+                "preset": str(plan_action.get("preset") or "studio"),
+                "specs": specs,
+                "floors": plan_action.get("floors", 1),
+                "rooms": plan_action.get("rooms", 1),
+            }
+            try:
+                atomic_write_json(plan_path, plan_record)
+                result_path.unlink(missing_ok=True)
+            except OSError as exc:
+                plan_error = f"Construction plan could not be persisted: {type(exc).__name__}"
+            else:
+                # Appearance materials depend on geometry existing first.
+                current_task = SWARM.get_task(task_id) or task
+                for item in current_task.get("subtasks", []):
+                    if isinstance(item, dict) and item.get("agent_id") == "appearance":
+                        item["depends_on"] = ["geometry"]
+                SWARM.store.save_task(current_task)
+                try:
+                    # Isolate construction from any previously active project scene.
+                    SPATIAL.activate_project_scene(
+                        task_id, {"scene_id": task_id, "project_id": task_id,
+                                  "version": 1, "objects": []})
+                    build_scene_started = True
+                except Exception as exc:
+                    plan_error = f"Scene construction workspace failed: {exc}"
+
+    coordination_error = None
+    coordinated: dict[str, Any] = task
+    if isinstance(plan_action, dict) and plan_error is None:
+        try:
+            coordinated = SWARM.run_task(task_id)
+        except Exception as exc:
+            coordinated = SWARM.get_task(task_id) or task
+            coordination_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+    else:
+        coordinated = SWARM.get_task(task_id) or task
+
+    scene_result = _load_scene_task_json(result_path) if plan_error is None else None
+    artifact = None
+    owned_scene = None
+    spatial_action = None
+    candidate: Path | None = None
+    validation_error = workflow_failure or plan_error
+    if plan_error is None and coordinated.get("status") == "review" and scene_result:
+        if scene_result.get("quality_complete") and scene_result.get("glb_path"):
+            relative = str(scene_result["glb_path"])
+            candidate = (APP_ROOT / relative).resolve()
+            if APP_ROOT not in candidate.parents or not candidate.is_file():
+                candidate = None
+                validation_error = "Generated GLB is missing or outside the project workspace"
+            else:
+                try:
+                    glb_report = validate_glb(candidate, expected_objects=len(scene_result.get("created", [])))
+                except ValueError as exc:
+                    validation_error = f"Generated GLB failed structural validation: {exc}"
+                else:
+                    artifact = {
+                        "filename": candidate.name,
+                        "path": str(candidate.relative_to(APP_ROOT)),
+                        "size": candidate.stat().st_size,
+                        "sha256": sha256_file(candidate),
+                        "objects": glb_report["objects"],
+                        "object_count": glb_report["objects"],
+                        "scene_version": scene_result.get("scene_version"),
+                    }
+                    snapshot = SPATIAL.snapshot()["scene"]
+                    by_id = {row["id"]: row for row in snapshot.get("objects", [])
+                             if isinstance(row, dict) and isinstance(row.get("id"), str)}
+                    entries = scene_result.get("created", [])
+                    owned_objects = [by_id.get(entry.get("id")) for entry in entries
+                                     if isinstance(entry, dict)]
+                    if any(obj is None for obj in owned_objects):
+                        artifact = None
+                        validation_error = "Assembly validation failed: constructed objects are missing"
+                    else:
+                        owned_scene = {
+                            "scene_id": task_id,
+                            "version": snapshot.get("version", 1),
+                            "objects": owned_objects,
+                        }
+        else:
+            validation_error = "Quality Agent did not produce a validated GLB assembly"
+    elif plan_error is None and coordinated.get("status") == "review":
+        validation_error = "Swarm construction completed without a persisted scene result"
+    if validation_error is None and coordinated.get("status") != "review":
+        validation_error = _blocked_swarm_detail(coordinated) or "Swarm construction did not complete"
+
+    if artifact and owned_scene:
+        spatial_action = {
+            "type": "spatial_scene",
+            "preset": str(plan_action.get("preset") or "studio"),
+            "name": re.sub(r"[^a-zA-Z0-9_-]+", "_", str(plan_action.get("name") or "jarvis_scene")).strip("_")[:48] or "jarvis_scene",
+            "created_objects": len(owned_scene["objects"]),
+            "total_objects": len(SPATIAL.snapshot()["scene"].get("objects", [])),
+            "exported_objects": len(owned_scene["objects"]),
+            "region_id": scene_result.get("primary_region_id"),
+            "regions": scene_result.get("regions", []),
+            "region_status": "complete",
+            "glb_path": artifact["path"],
+            "filename": artifact["filename"],
+            "download": f"/api/v1/projects/{task_id}/artifact",
+            "scene_snapshot": owned_scene,
+            "export": scene_result.get("export"),
+            "note": ("Swarm construction: Geometry Agent built disjoint regions, "
+                     "Appearance Agent assigned PBR materials and Quality Agent validated the GLB."),
+        }
+        for action in result.get("actions", []):
+            if (isinstance(action, dict) and isinstance(action.get("result"), dict)
+                    and action["result"].get("type") == "spatial_scene_plan"):
+                action["result"] = spatial_action
+                break
+
+    scene_snapshot = owned_scene
     scene_meta = None
     if artifact and isinstance(scene_snapshot, dict) and isinstance(scene_snapshot.get("objects"), list):
         try:
-            scene_meta = PROJECTS.save_scene(task_id, scene_snapshot)
+            validate_scene_geometry(scene_snapshot, plan_action.get("preset"))
         except ValueError as exc:
-            validation_error = f"Per-project scene snapshot failed validation: {exc}"
-            scene_meta = None
-
-    # Activate the validated project scene before swarm validation so a
-    # concurrent editor cannot write the new build's objects into the previous
-    # active project's snapshot, and so specialists inspect the project scene.
+            artifact = None
+            owned_scene = None
+            scene_snapshot = None
+            validation_error = f"Assembled scene failed geometry validation: {exc}"
+        else:
+            try:
+                scene_meta = PROJECTS.save_scene(task_id, scene_snapshot)
+            except Exception as exc:
+                if isinstance(exc, ValueError):
+                    validation_error = f"Per-project scene snapshot failed validation: {exc}"
+                else:
+                    validation_error = (f"Per-project scene snapshot failed: "
+                                        f"{type(exc).__name__}: {str(exc)[:200]}")
+                scene_meta = None
     if scene_meta:
         try:
             SPATIAL.activate_project_scene(task_id, scene_snapshot)
-        except ValueError as exc:
-            validation_error = f"Per-project scene activation failed: {exc}"
+        except Exception as exc:
+            if isinstance(exc, ValueError):
+                validation_error = f"Per-project scene activation failed: {exc}"
+            else:
+                validation_error = (f"Per-project scene activation failed: "
+                                     f"{type(exc).__name__}: {str(exc)[:200]}")
             PROJECTS.delete_scene(task_id)
             scene_meta = None
+    if build_scene_started and scene_meta is None:
+        # A failed or unvalidated build must not leave the live scene polluted.
+        try:
+            SPATIAL.restore_checkpoint(scene_checkpoint)
+        except Exception:
+            pass
+        build_scene_started = False
 
-    coordination_error = None
-    try:
-        coordinated = SWARM.run_task(task_id)
-    except Exception as exc:
-        coordinated = SWARM.get_task(task_id) or task
-        coordination_error = type(exc).__name__
-
+    total_objects = len(scene_snapshot.get("objects", [])) if scene_snapshot else 0
     status = "completed" if artifact and coordinated.get("status") == "review" and scene_meta else "incomplete"
     project_payload = {
         "project_id": task_id, "goal": req.message,
-        "status": status, "reasoning_mode": "local_model" if result.get("provider") == "local" else "deterministic_fallback",
+        "status": status,
+        "reasoning_mode": "local_model" if result.get("provider") == "local" else "deterministic_fallback",
         "swarm_status": coordinated.get("status", "unknown"),
         "reasoning_available": bool(coordinated.get("reasoning_available", False)),
         "artifact": artifact, "validation_error": validation_error,
@@ -618,12 +775,31 @@ async def _run_agent_chat_workflow(req: AgentChatRequest, force_scene: bool = Fa
     if artifact and isinstance(spatial_action, dict):
         project_payload["preset"] = spatial_action.get("preset")
         project_payload["region_id"] = spatial_action.get("region_id")
+        project_payload["region_count"] = len(spatial_action.get("regions", []))
+        project_payload["floors"] = plan_action.get("floors", 1)
+        project_payload["rooms"] = plan_action.get("rooms", 1)
     try:
         project = PROJECTS.save(project_payload)
     except Exception:
         if scene_meta:
             PROJECTS.delete_scene(task_id)
+        if candidate is not None:
+            try:
+                candidate.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if build_scene_started:
+            try:
+                SPATIAL.restore_checkpoint(scene_checkpoint)
+            except Exception:
+                pass
         raise
+    if status != "completed" and candidate is not None:
+        # Validated GLB was produced for a build that could not be committed as a project.
+        try:
+            candidate.unlink(missing_ok=True)
+        except OSError:
+            pass
     if artifact:
         SWARM.record_world_fact(
             "geometry", "artifact",
@@ -640,7 +816,8 @@ async def _run_agent_chat_workflow(req: AgentChatRequest, force_scene: bool = Fa
         "has_scene": bool(scene_meta),
         "scene_available": bool(scene_meta),
         "object_count": scene_meta["object_count"] if scene_meta else 0,
-        "note": "Swarm specialist reports are coordination/checklist work. Geometry was executed by the registered Spatial Forge skill under a persisted region lease.",
+        "construction_mode": "swarm_regions" if spatial_action else "none",
+        "note": "Swarm agents performed region construction, PBR material assignment and GLB assembly validation.",
     }
     result.setdefault("worker_trace", []).extend([
         f"Swarm task: {coordinated.get('status', 'unknown')}",
@@ -821,7 +998,7 @@ def character_download(job_id: str, filename: str, authorization: str | None = H
 # --- JARVIS Swarm v0.4: offline coordination API ---
 from .swarm import SwarmRuntime
 from .spatial import SpatialEngine
-from .spatial.export import export_scene as export_spatial_scene
+from .spatial.export import export_scene as export_spatial_scene, validate_glb
 from .spatial.export import _quaternion as spatial_quaternion
 
 class SwarmTaskRequest(BaseModel):
@@ -938,11 +1115,283 @@ async def _swarm_local_model_review(goal: str, reports: list[dict[str, str]]) ->
     return await asyncio.wait_for(call_model(base_url, model_id, "", messages), timeout=45.0)
 
 
+def _scene_plan_regions(plan: dict[str, Any]) -> tuple[dict[str, Any], list[int], int, int, list[int]]:
+    """Compute a deterministic spatial partition for a construction plan."""
+    specs = plan.get("specs") or []
+    xs: list[float] = []
+    ys: list[float] = []
+    zs: list[float] = []
+    for spec in specs:
+        position = spec.get("position", [0, 0, 0])
+        size = spec.get("size", [0.5, 0.5, 0.5])
+        half = [abs(float(size[axis])) / 2.0 for axis in range(3)]
+        xs.extend([float(position[0]) - half[0], float(position[0]) + half[0]])
+        ys.extend([float(position[1]) - half[1], float(position[1]) + half[1]])
+        zs.extend([float(position[2]) - half[2], float(position[2]) + half[2]])
+    bounds = {
+        "min": [min(xs) - 1.0, min(ys) - 0.5, min(zs) - 1.0],
+        "max": [max(xs) + 1.0, max(ys) + 0.5, max(zs) + 1.0],
+    }
+    for axis in range(3):
+        if bounds["max"][axis] - bounds["min"][axis] < 0.5:
+            bounds["max"][axis] = bounds["min"][axis] + 0.5
+    chunks = min(4, max(1, math.ceil(len(specs) / 12.0)))
+    extents = [bounds["max"][axis] - bounds["min"][axis] for axis in range(3)]
+    axis = max(range(3), key=lambda index: (extents[index], index)) if chunks > 1 else 2
+    divisions = [1, 1, 1]
+    divisions[axis] = chunks
+    low, high = bounds["min"][axis], bounds["max"][axis]
+    indices: list[int] = []
+    for spec in specs:
+        position = spec.get("position", [0, 0, 0])
+        fraction = (float(position[axis]) - low) / (high - low) if high > low else 0.5
+        indices.append(min(chunks - 1, max(0, int(fraction * chunks))))
+    return bounds, divisions, axis, chunks, indices
+
+
+def _execute_scene_plan_geometry(plan: dict[str, Any], task_id: str) -> str:
+    specs = plan.get("specs") or []
+    if not isinstance(specs, list) or not specs:
+        raise RuntimeError("Construction plan contains no components")
+    safe_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(plan.get("name") or "jarvis_scene")).strip("_")[:48] or "jarvis_scene"
+    bounds, divisions, _axis, chunks, indices = _scene_plan_regions(plan)
+    leases = None
+    for attempt in range(64):
+        shift = attempt * 5000.0
+        shifted = {
+            "min": [bounds["min"][0] + shift, bounds["min"][1], bounds["min"][2]],
+            "max": [bounds["max"][0] + shift, bounds["max"][1], bounds["max"][2]],
+        }
+        try:
+            partition = SWARM.partition_region(f"scene/{task_id}", shifted, divisions)
+        except ValueError as exc:
+            raise RuntimeError(f"Scene region partition failed: {exc}") from exc
+        claims = [{
+            "agent_id": "geometry", "region_id": cell["region_id"],
+            "bounds": cell["bounds"], "task_id": task_id, "ttl_seconds": 300,
+        } for cell in partition["regions"]]
+        acquired = SWARM.acquire_region_batch(claims)
+        if acquired.get("acquired"):
+            leases = acquired["leases"]
+            break
+        if acquired.get("reason") not in ("region_already_reserved", "batch_regions_overlap"):
+            break
+    if leases is None:
+        raise RuntimeError("Scene construction could not claim independent spatial regions")
+    by_cell: dict[int, list[int]] = {index: [] for index in range(chunks)}
+    for spec_index, cell_index in enumerate(indices):
+        by_cell[cell_index].append(spec_index)
+    created: list[dict[str, Any] | None] = [None] * len(specs)
+    region_rows: list[dict[str, Any]] = []
+    failure: Exception | None = None
+    try:
+        for cell_index, lease in enumerate(leases):
+            region_id = lease["region_id"]
+            lease_id = lease["lease_id"]
+            spec_indexes = by_cell.get(cell_index, [])
+            claimed = SWARM.update_region_progress(
+                "geometry", region_id, lease_id, "claimed", 0,
+                "Independent construction region assigned to Geometry Agent",
+            )
+            if not claimed.get("updated"):
+                raise RuntimeError("Geometry Agent could not initialize region progress")
+            building = SWARM.update_region_progress(
+                "geometry", region_id, lease_id, "building", 10,
+                f"Constructing {len(spec_indexes)} primitives in region",
+            )
+            if not building.get("updated"):
+                raise RuntimeError("Geometry Agent lost its region lease during construction")
+            def build_region() -> list[dict[str, Any]]:
+                rows = []
+                for spec_index in spec_indexes:
+                    spec = specs[spec_index]
+                    kind = str(spec.get("type") or "cube")
+                    size = list(spec.get("size") or [0.5, 0.5, 0.5])
+                    parameters = {"radius": size} if kind == "sphere" else {"size": size}
+                    obj = SPATIAL.operation({
+                        "operation": "create_primitive", "type": kind,
+                        "name": f"{safe_name}_{spec.get('name', f'Part_{spec_index + 1}')}"[:64],
+                        "parameters": parameters,
+                        "transform": {"position": list(spec.get("position") or [0, 0, 0]),
+                                      "rotation": list(spec.get("rotation") or [0, 0, 0])},
+                        "region": region_id, "worker": "geometry",
+                    })
+                    rows.append({"index": spec_index, "id": obj["id"],
+                                 "name": obj["name"], "region": region_id,
+                                 "spec_name": str(spec.get("name") or f"Part_{spec_index + 1}")})
+                return rows
+            for row in SPATIAL.transaction(build_region):
+                created[row["index"]] = row
+            ready = SWARM.update_region_progress(
+                "geometry", region_id, lease_id, "ready", 100,
+                f"Constructed {len(spec_indexes)} primitives; awaiting assembly",
+            )
+            if not ready.get("updated"):
+                raise RuntimeError("Geometry Agent could not mark region ready")
+            complete = SWARM.update_region_progress(
+                "geometry", region_id, lease_id, "complete", 100,
+                "Region geometry construction complete",
+            )
+            if not complete.get("updated"):
+                raise RuntimeError("Geometry Agent could not complete region work")
+            region_rows.append({"region_id": region_id, "objects": len(spec_indexes)})
+        parent_links: list[tuple[str, str]] = []
+        if all(entry is not None for entry in created):
+            by_spec_name: dict[str, str] = {}
+            for spec, entry in zip(specs, created):
+                if entry is None:
+                    continue
+                by_spec_name.setdefault(str(spec.get("name") or ""), entry["id"])
+            for spec, entry in zip(specs, created):
+                parent_name = spec.get("parent")
+                if not parent_name or entry is None:
+                    continue
+                parent_id = by_spec_name.get(str(parent_name))
+                if parent_id is None:
+                    raise RuntimeError(f"Parent component {parent_name} was not constructed")
+                parent_links.append((entry["id"], parent_id))
+        if parent_links:
+            def attach_parents() -> None:
+                for child_id, parent_id in parent_links:
+                    SPATIAL.operation({
+                        "operation": "set_parent", "object_id": child_id,
+                        "parent": parent_id, "worker": "geometry",
+                    })
+            SPATIAL.transaction(attach_parents)
+    except Exception as exc:
+        failure = exc
+    finally:
+        for lease in leases or []:
+            try:
+                SWARM.release_region_lease("geometry", lease["region_id"], lease["lease_id"])
+            except Exception:
+                pass
+    if failure is not None:
+        # Remove partial objects from this failed attempt; the workflow restores its checkpoint too.
+        for entry in reversed([row for row in created if row]):
+            try:
+                SPATIAL.operation({"operation": "delete", "object_id": entry["id"], "worker": "geometry"})
+            except Exception:
+                pass
+        raise RuntimeError(f"Geometry construction failed: {failure}")
+    if any(entry is None for entry in created):
+        raise RuntimeError("Geometry construction did not produce every planned component")
+    payload = {
+        "task_id": task_id, "name": safe_name, "preset": plan.get("preset"),
+        "created": created, "regions": region_rows,
+        "primary_region_id": region_rows[0]["region_id"] if region_rows else None,
+        "scene_version": SPATIAL.snapshot()["scene"].get("version", 1),
+        "geometry_complete": True,
+    }
+    _plan_path, result_path = _scene_task_paths(task_id)
+    atomic_write_json(result_path, payload)
+    return (f"Geometry Agent verified {len(created)} persisted scene objects across "
+            f"{len(region_rows)} independent region(s) after constructing primitives.")
+
+
+def _execute_scene_plan_appearance(plan: dict[str, Any], task_id: str) -> str:
+    _plan_path, result_path = _scene_task_paths(task_id)
+    result = _load_scene_task_json(result_path)
+    if not result or not result.get("geometry_complete"):
+        raise RuntimeError("Geometry construction result is missing")
+    specs = plan.get("specs") or []
+    created = result.get("created") or []
+    snapshot = {row["id"]: row for row in SPATIAL.snapshot()["scene"].get("objects", [])
+                if isinstance(row, dict) and isinstance(row.get("id"), str)}
+    def assign_materials() -> None:
+        for entry in created:
+            if entry.get("id") not in snapshot:
+                raise RuntimeError(f"Constructed object {entry.get('name', 'unknown')} is missing")
+            spec = specs[int(entry.get("index", 0))]
+            SPATIAL.operation({
+                "operation": "assign_material", "object_id": entry["id"],
+                "material": {"base_color": list(spec.get("color") or [0.65, 0.72, 0.82, 1.0]),
+                             "roughness": float(spec.get("roughness", 0.58))},
+                "worker": "appearance",
+            })
+    SPATIAL.transaction(assign_materials)
+    result["appearance_complete"] = True
+    atomic_write_json(result_path, result)
+    return f"Appearance Agent verified PBR color and roughness on {len(created)} constructed objects."
+
+
+def _execute_scene_plan_quality(plan: dict[str, Any], task_id: str) -> str:
+    from . import agent as agent_module
+
+    _plan_path, result_path = _scene_task_paths(task_id)
+    result = _load_scene_task_json(result_path)
+    if not result or not result.get("appearance_complete"):
+        raise RuntimeError("Appearance material pass is incomplete")
+    entries = result.get("created") or []
+    snapshot = SPATIAL.snapshot()["scene"]
+    by_id = {row["id"]: row for row in snapshot.get("objects", [])
+             if isinstance(row, dict) and isinstance(row.get("id"), str)}
+    objects = [by_id[entry["id"]] for entry in entries if entry.get("id") in by_id]
+    if len(objects) != len(entries) or not objects:
+        raise RuntimeError("Assembly validation found missing constructed objects")
+    owned_scene = {"scene_id": task_id, "version": snapshot.get("version", 1), "objects": objects}
+    suffix = re.sub(r"[^A-Za-z0-9_-]", "", task_id)[:48]
+    output = OUTPUTS / f"jarvis_spatial_scene_{suffix}.glb"
+    staging = None
+    try:
+        geometry_report = validate_scene_geometry(owned_scene, plan.get("preset"))
+        output.parent.mkdir(parents=True, exist_ok=True)
+        staging = output.with_name(f".{output.stem}.{uuid.uuid4().hex}.quality.glb")
+        report = agent_module.export_scene(owned_scene, staging)
+        validation = validate_glb(staging, expected_objects=len(objects))
+        if report.get("objects") != len(objects):
+            raise ValueError("GLB export object count does not match the assembled scene")
+        staging.replace(output)
+        staging = None
+    except Exception as exc:
+        raise RuntimeError(f"Quality Agent export failed: {exc}") from exc
+    finally:
+        if staging is not None:
+            try:
+                staging.unlink(missing_ok=True)
+            except OSError:
+                pass
+    result.update({
+        "quality_complete": True,
+        "glb_path": str(output.relative_to(APP_ROOT)),
+        "filename": output.name,
+        "export": report,
+        "geometry_validation": geometry_report,
+        "glb_validation": validation,
+        "scene_version": snapshot.get("version", 1),
+    })
+    try:
+        atomic_write_json(result_path, result)
+    except Exception as exc:
+        # An exported GLB must not outlive an unpersisted quality result.
+        try:
+            output.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise RuntimeError(f"Quality Agent could not persist validated export: {exc}") from exc
+    return (f"Quality Agent verified GLB v2 structure and {validation['objects']} exported nodes; "
+            "visual appearance remains unverified.")
+
+
 def _execute_spatial_swarm_agent(agent_id: str, goal: str, task: dict[str, Any]) -> str | None:
-    """Perform evidence-based geometry/material/export checks for chat-built scenes."""
+    """Real swarm work for construction tasks plus evidence checks for direct builds."""
+    task_id = str(task.get("task_id", "")) if isinstance(task, dict) else ""
+    plan_path, _result_path = _scene_task_paths(task_id) if task_id else (None, None)
+    plan = _load_scene_task_json(plan_path) if plan_path is not None else None
+    if plan is not None:
+        if agent_id == "design":
+            return (f"Design plan ready: {plan.get('preset')} with {len(plan.get('specs', []))} components "
+                    f"({plan.get('floors', 1)} floor(s), {plan.get('rooms', 1)} room(s)); "
+                    "deterministic local plan, not an AI model improvisation.")
+        if agent_id == "geometry":
+            return _execute_scene_plan_geometry(plan, task_id)
+        if agent_id == "appearance":
+            return _execute_scene_plan_appearance(plan, task_id)
+        if agent_id == "quality":
+            return _execute_scene_plan_quality(plan, task_id)
+        return None
     if agent_id not in {"geometry", "appearance", "quality"}:
         return None
-    task_id = str(task.get("task_id", ""))
     region = next((row for row in SWARM.list_region_work()
                    if row.get("task_id") == task_id and row.get("agent_id") == "geometry"), None)
     if region is None:
@@ -970,18 +1419,8 @@ def _execute_spatial_swarm_agent(agent_id: str, goal: str, task: dict[str, Any])
     artifact = OUTPUTS / f"jarvis_spatial_scene_{re.sub(r'[^A-Za-z0-9_-]', '', task_id)[:48]}.glb"
     if not artifact.is_file():
         raise RuntimeError("Quality Agent could not find the region GLB export")
-    data = artifact.read_bytes()
-    if (len(data) < 20 or data[:4] != b"glTF"
-            or int.from_bytes(data[4:8], "little") != 2
-            or int.from_bytes(data[8:12], "little") != len(data)):
-        raise RuntimeError("Quality Agent rejected an invalid GLB header")
-    json_length = int.from_bytes(data[12:16], "little")
-    if json_length < 2 or 20 + json_length > len(data):
-        raise RuntimeError("Quality Agent rejected an invalid GLB JSON chunk")
-    document = json.loads(data[20:20 + json_length].decode("utf-8").strip())
-    if len(document.get("nodes", [])) < len(objects):
-        raise RuntimeError("Quality Agent found fewer GLB nodes than scene objects")
-    return f"Quality Agent verified GLB v2 structure and {len(document['nodes'])} exported nodes; visual appearance remains unverified."
+    validation = validate_glb(artifact, expected_objects=len(objects))
+    return f"Quality Agent verified GLB v2 structure and {validation['objects']} exported nodes; visual appearance remains unverified."
 
 
 SWARM = SwarmRuntime(APP_ROOT, model_review=_swarm_local_model_review,
@@ -1554,6 +1993,7 @@ class SpatialOperationRequest(BaseModel):
     material: dict[str, Any] = Field(default_factory=dict)
     region: str = "general"
     worker: str = "manual"
+    scene_version: int | None = Field(default=None, ge=1)
 
 SPATIAL = SpatialEngine(APP_ROOT)
 
@@ -1563,7 +2003,7 @@ def spatial_scene(authorization: str | None = Header(default=None)):
     return SPATIAL.snapshot()
 
 def _sync_active_project_scene(scene: dict[str, Any]) -> int | None:
-    """Persist edits back to the opened project snapshot and catalog metadata."""
+    """Persist edits to snapshot, catalog metadata and the project's GLB artifact."""
     project_id = scene.get("project_id")
     if not isinstance(project_id, str) or not project_id or project_id == "main":
         return None
@@ -1572,26 +2012,101 @@ def _sync_active_project_scene(scene: dict[str, Any]) -> int | None:
     if not project or previous_scene is None:
         return None
     meta = PROJECTS.save_scene(project_id, scene)
+    artifact_meta = project.get("artifact") if isinstance(project.get("artifact"), dict) else None
+    candidate: Path | None = None
+    if artifact_meta and isinstance(artifact_meta.get("path"), str):
+        proposed = (APP_ROOT / artifact_meta["path"]).resolve()
+        if OUTPUTS.resolve() in proposed.parents and proposed.suffix == ".glb":
+            candidate = proposed
+    if candidate is None:
+        suffix = re.sub(r"[^A-Za-z0-9_-]", "", project_id)[:48] or "project"
+        candidate = (OUTPUTS / f"jarvis_spatial_scene_{suffix}.glb").resolve()
+    staging = candidate.with_name(f".{candidate.stem}.{uuid.uuid4().hex}.edit.glb")
+    backup: Path | None = None
     try:
-        saved = PROJECTS.save({
-            **project,
-            "has_scene": True,
-            "scene": meta,
-            "scene_version": scene.get("version", 1),
-            "updated_at": int(time.time()),
-        })
+        report = export_spatial_scene(scene, staging)
+        object_count = len(scene.get("objects", []))
+        validate_glb(staging, expected_objects=object_count)
+        if report.get("objects") != object_count:
+            raise ValueError("edited scene export object count mismatch")
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        if candidate.is_file():
+            backup = candidate.with_name(f".{candidate.name}.{uuid.uuid4().hex}.backup")
+            candidate.replace(backup)
+        try:
+            staging.replace(candidate)
+            updated_artifact = dict(artifact_meta or {})
+            updated_artifact.update({
+                "filename": candidate.name,
+                "path": str(candidate.relative_to(APP_ROOT)),
+                "size": candidate.stat().st_size,
+                "sha256": sha256_file(candidate),
+                "objects": object_count,
+                "object_count": object_count,
+                "scene_version": scene.get("version", 1),
+            })
+            saved = PROJECTS.save({
+                **project,
+                "has_scene": True,
+                "scene": meta,
+                "artifact": updated_artifact,
+                "scene_version": scene.get("version", 1),
+                "updated_at": int(time.time()),
+            })
+        except Exception:
+            candidate.unlink(missing_ok=True)
+            if backup is not None and backup.is_file():
+                backup.replace(candidate)
+            raise
     except Exception:
-        # Keep snapshot and catalog consistent if the catalog write fails.
+        # Keep snapshot, catalog and artifact consistent if refresh fails.
         PROJECTS.save_scene(project_id, previous_scene)
         raise
+    finally:
+        staging.unlink(missing_ok=True)
+        if backup is not None:
+            backup.unlink(missing_ok=True)
     return saved.get("version")
 
+def _scene_version_precondition(value: str | None) -> int | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if text[:2].lower() == "w/":
+        text = text[2:].strip()
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        text = text[1:-1].strip()
+    if text[:1] in ("v", "V"):
+        text = text[1:]
+    if not re.fullmatch(r"[0-9]+", text):
+        raise HTTPException(400, "If-Match must contain a numeric scene version.")
+    version = int(text)
+    if version < 1:
+        raise HTTPException(400, "If-Match scene version must be at least 1.")
+    return version
+
 @app.post("/api/v1/spatial/operations")
-def spatial_operation(req: SpatialOperationRequest, authorization: str | None = Header(default=None)):
+def spatial_operation(req: SpatialOperationRequest,
+                      if_match: str | None = Header(default=None, alias="If-Match"),
+                      authorization: str | None = Header(default=None)):
     auth(authorization)
     operation = model_data(req, exclude_none=True)
+    expected_version = req.scene_version
+    operation.pop("scene_version", None)
+    header_version = _scene_version_precondition(if_match)
+    if header_version is not None:
+        if expected_version is not None and expected_version != header_version:
+            raise HTTPException(400, "Conflicting scene_version and If-Match preconditions.")
+        expected_version = header_version
 
     def apply_edit() -> dict[str, Any]:
+        if expected_version is not None:
+            current_version = SPATIAL.snapshot()["scene"].get("version", 1)
+            if current_version != expected_version:
+                raise HTTPException(
+                    409,
+                    f"Scene version conflict: expected {expected_version}, current {current_version}.",
+                )
         obj = SPATIAL.operation(operation)
         scene = SPATIAL.snapshot()["scene"]
         project_version = _sync_active_project_scene(scene)
@@ -1599,6 +2114,7 @@ def spatial_operation(req: SpatialOperationRequest, authorization: str | None = 
             "ok": True, "object": obj,
             "active_project_id": scene.get("project_id"),
             "project_version": project_version,
+            "scene_version": scene.get("version", 1),
         }
 
     try:

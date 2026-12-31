@@ -239,7 +239,13 @@ private fun parseForgeProject(j: JSONObject): ForgeProject? {
         projectTypeLabel = if (type == "character") "CHARACTER FORGE" else "SPATIAL FORGE",
         validationError = nullableString(j, "validation_error"),
         createdAt = j.optLong("created_at", 0L),
-        objectCount = artifact?.optInt("object_count")?.takeIf { artifact.has("object_count") },
+        objectCount = artifact?.let { a ->
+            when {
+                a.has("objects") -> a.optInt("objects")
+                a.has("object_count") -> a.optInt("object_count")
+                else -> null
+            }
+        },
         skeletonJoints = j.optInt("skeleton_joints", 0).takeIf { it > 0 },
         hasScene = j.optBoolean("has_scene", false) || j.optJSONObject("scene") != null
     )
@@ -375,14 +381,19 @@ fun SpatialForgeScreen(
     ) {
         if (busy) return
         busy = true
+        val expectedVersion = sceneVersion
+        val payload = JSONObject(body.toString())
+        if (expectedVersion >= 1) payload.put("scene_version", expectedVersion)
         thread {
             val result = runCatching {
-                agentHttp(workerUrl, "/api/v1/spatial/operations", workerToken, "POST", body, requestScope = requestScope)
+                agentHttp(workerUrl, "/api/v1/spatial/operations", workerToken, "POST", payload, requestScope = requestScope)
             }
             requestScope.postMain {
                 result.onSuccess { json ->
                     if (clearPreview) previewGlbPath = null
                     status = successMessage
+                    val returnedVersion = json.optInt("scene_version", -1)
+                    if (returnedVersion >= 1) sceneVersion = returnedVersion
                     if (selectCreated) {
                         selectedObjectId = json.optJSONObject("object")?.optString("id")?.takeIf { it.isNotBlank() }
                             ?: selectedObjectId
@@ -390,7 +401,12 @@ fun SpatialForgeScreen(
                     historyFor?.invoke(json)?.let { pushHistory(it) }
                     onSuccess?.invoke(json)
                 }.onFailure {
-                    status = "Scene operation failed: ${it.message}"
+                    val message = it.message ?: "network error"
+                    status = if (message.contains("HTTP 409")) {
+                        "Scene changed elsewhere — refreshed latest version; retry the edit."
+                    } else {
+                        "Scene operation failed: $message"
+                    }
                     onFailure?.invoke()
                 }
                 busy = false
@@ -578,7 +594,8 @@ fun SpatialForgeScreen(
             val r = runCatching {
                 agentHttp(
                     workerUrl, "/api/v1/agent/chat", workerToken, "POST",
-                    JSONObject().put("message", goal), requestScope = requestScope
+                    JSONObject().put("message", goal), requestScope = requestScope,
+                    readTimeoutMs = 160_000
                 )
             }
             requestScope.postMain {

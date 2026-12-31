@@ -41,6 +41,7 @@ class SpatialEngine:
     """Local editable scene graph and bounded construction-worker runtime."""
     def __init__(self, workspace: Path):
         self._lock = RLock()
+        self._defer_save = 0
         self.root=(workspace/"spatial").resolve()
         self.root.mkdir(parents=True,exist_ok=True)
         self.scene_path=self.root/"scene.json"
@@ -66,6 +67,8 @@ class SpatialEngine:
         except (OSError,ValueError): return default
     @_serialized
     def _save(self):
+        if self._defer_save > 0:
+            return
         for p,v in ((self.scene_path,self.scene),(self.log_path,self.log)):
             tmp=p.with_suffix(".tmp"); tmp.write_text(json.dumps(v,indent=2)); tmp.replace(p)
     @_serialized
@@ -143,6 +146,26 @@ class SpatialEngine:
             if obj["type"] == "terrain_chunk" and not isinstance(obj.get("parameters"), dict):
                 raise ValueError("Invalid terrain parameters in project scene snapshot")
             objects.append(obj)
+        parent_map = {}
+        for obj in objects:
+            parent = obj.get("parent")
+            if parent is None:
+                continue
+            if not isinstance(parent, str) or not parent:
+                raise ValueError("Invalid parent reference in project scene snapshot")
+            if parent == obj["id"]:
+                raise ValueError("Scene object cannot be its own parent")
+            if parent not in seen_ids:
+                raise ValueError("Project scene object references a missing parent")
+            parent_map[obj["id"]] = parent
+        for start in parent_map:
+            seen_chain = set()
+            cursor = start
+            while cursor in parent_map:
+                if cursor in seen_chain:
+                    raise ValueError("Project scene parent hierarchy contains a cycle")
+                seen_chain.add(cursor)
+                cursor = parent_map[cursor]
         version = scene.get("version", 1)
         if isinstance(version, bool) or not isinstance(version, int) or version < 1:
             version = 1
@@ -160,16 +183,37 @@ class SpatialEngine:
 
     @_serialized
     def transaction(self, action):
-        """Run a multi-step scene mutation atomically; restore scene and log on failure."""
+        """Run a multi-step scene mutation atomically; persist once at the end."""
         before_scene=copy.deepcopy(self.scene)
         before_log=copy.deepcopy(self.log)
+        self._defer_save += 1
         try:
-            return action()
+            result = action()
         except Exception:
             self.scene=before_scene
             self.log=before_log
-            self._save()
+            self._defer_save -= 1
+            if self._defer_save == 0:
+                self._save()
             raise
+        self._defer_save -= 1
+        if self._defer_save == 0:
+            self._save()
+        return result
+    @_serialized
+    def checkpoint(self) -> dict[str, Any]:
+        """Capture the complete in-memory scene and event log for guarded workflows."""
+        return {"scene": copy.deepcopy(self.scene), "log": copy.deepcopy(self.log)}
+    @_serialized
+    def restore_checkpoint(self, checkpoint: dict[str, Any]) -> None:
+        """Restore a checkpoint atomically after a failed multi-agent construction."""
+        if (not isinstance(checkpoint, dict)
+                or not isinstance(checkpoint.get("scene"), dict)
+                or not isinstance(checkpoint.get("log"), dict)):
+            raise ValueError("Invalid scene checkpoint")
+        self.scene = copy.deepcopy(checkpoint["scene"])
+        self.log = copy.deepcopy(checkpoint["log"])
+        self._save()
     def _event(self,worker,action,detail,obj=None):
         self.log["events"].append({"id":str(uuid.uuid4()),"time":time.time(),"worker":worker,
             "action":action,"detail":detail,"object_id":obj,"state":"completed"})
@@ -186,6 +230,26 @@ class SpatialEngine:
         worker=str(worker)[:64]
         obj.update({"revision":revision+1,"updated_by":worker,"updated_at":time.time()})
         self.scene["version"]+=1
+    def _validated_parent(self, value, child_id=None):
+        if value is None:
+            return None
+        if not isinstance(value, str) or not value:
+            raise ValueError("Invalid parent reference")
+        if child_id is not None and value == child_id:
+            raise ValueError("Object cannot be its own parent")
+        parent = next((obj for obj in self.scene["objects"]
+                       if isinstance(obj, dict) and obj.get("id") == value), None)
+        if parent is None:
+            raise ValueError("Parent object not found")
+        if child_id is not None:
+            cursor = parent
+            while cursor is not None:
+                if cursor.get("id") == child_id:
+                    raise ValueError("Parent assignment would create a cycle")
+                parent_id = cursor.get("parent")
+                cursor = next((obj for obj in self.scene["objects"]
+                               if isinstance(obj, dict) and obj.get("id") == parent_id), None) if parent_id else None
+        return value
     @_serialized
     def operation(self,op:dict[str,Any]):
         if not isinstance(op, dict):
@@ -211,13 +275,14 @@ class SpatialEngine:
             if not isinstance(transform,dict):
                 raise ValueError("Invalid transform")
             position=_finite_vector(transform.get("position"),[0,0,0],"position",-100000,100000)
+            parent=self._validated_parent(op.get("parent"))
             obj={"id":str(uuid.uuid4()),"name":str(op.get("name","TerrainChunk"))[:64],
                  "type":"terrain_chunk","transform":{"position":position,"rotation":[0,0,0]},
                  "scale":[1,1,1],"parameters":{"width":float(width),"depth":float(depth),
                  "amplitude":float(amplitude),"resolution":resolution,"seed":seed,
                  "world_origin_x":position[0],"world_origin_z":position[2]},
                  "material":{"base_color":[0.32,0.48,0.25,1],"roughness":0.95},
-                 "region":op.get("region","general"),"parent":op.get("parent")}
+                 "region":op.get("region","general"),"parent":parent}
             worker=op.get("worker","builder")
             self._created_metadata(obj,worker)
             if len(self.scene["objects"])>=MAX_SCENE_OBJECTS:
@@ -244,11 +309,12 @@ class SpatialEngine:
                 "position":_finite_vector(transform.get("position"),[0,0,0],"position",-100000,100000),
                 "rotation":_finite_vector(transform.get("rotation"),[0,0,0],"rotation",-360000,360000),
             }
+            parent=self._validated_parent(op.get("parent"))
             obj={"id":str(uuid.uuid4()),"name":name,"type":typ,
                  "transform":transform,
                  "scale":scale,
                  "material":{"base_color":[0.65,0.72,0.82,1],"roughness":0.7},
-                 "region":op.get("region","general"),"parent":op.get("parent")}
+                 "region":op.get("region","general"),"parent":parent}
             worker=op.get("worker","builder")
             self._created_metadata(obj,worker)
             if len(self.scene["objects"]) >= MAX_SCENE_OBJECTS:
@@ -281,6 +347,16 @@ class SpatialEngine:
             self.scene["objects"].append(clone); self.scene["version"]+=1
             self._event(worker,"duplicate",f"duplicate {clone['name']}",clone["id"])
             self._save(); return clone
+        if kind == "set_parent":
+            oid=op.get("object_id")
+            obj=next((x for x in self.scene["objects"] if isinstance(x, dict) and x.get("id")==oid),None)
+            if not obj: raise ValueError("Object not found")
+            parent=self._validated_parent(op.get("parent"),child_id=obj.get("id"))
+            obj["parent"]=parent
+            worker=op.get("worker","builder")
+            self._updated_metadata(obj,worker)
+            self._event(worker,"set_parent",f"set parent of {obj['name']}",oid)
+            self._save(); return obj
         if kind in ("transform","assign_material","rename","delete"):
             oid=op.get("object_id")
             obj=next((x for x in self.scene["objects"] if isinstance(x, dict) and x.get("id")==oid),None)
@@ -332,7 +408,13 @@ class SpatialEngine:
                     raise ValueError("Invalid roughness: expected a finite number")
                 obj["material"]={"base_color":validated_color,"roughness":max(0.0,min(1.0,roughness))}
             elif kind=="rename": obj["name"]=str(op.get("name","Object"))[:64]
-            else: self.scene["objects"].remove(obj)
+            else:
+                removed_id=obj.get("id")
+                self.scene["objects"].remove(obj)
+                # Keep the hierarchy valid when a parent is removed.
+                for child in self.scene["objects"]:
+                    if isinstance(child, dict) and child.get("parent")==removed_id:
+                        child["parent"]=None
             worker=op.get("worker","builder")
             if kind=="delete":
                 self.scene["version"]+=1
@@ -399,12 +481,18 @@ class SpatialEngine:
         before_scene = copy.deepcopy(self.scene)
         before_log = copy.deepcopy(self.log)
         created = []
+        self._defer_save += 1
         try:
             for operation in operations:
                 created.append(self.operation(operation))
         except Exception:
             self.scene = before_scene
             self.log = before_log
-            self._save()
+            self._defer_save -= 1
+            if self._defer_save == 0:
+                self._save()
             raise
+        self._defer_save -= 1
+        if self._defer_save == 0:
+            self._save()
         return created
