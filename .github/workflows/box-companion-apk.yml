@@ -36,7 +36,7 @@ jobs:
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)
           yes | "$SDKMANAGER" --licenses || true
-          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0" "cmake;3.22.1" "ndk;27.2.12479018"
+          "$SDKMANAGER" --install "platforms;android-37.2" "build-tools;37.0.0" "cmake;3.22.1" "ndk;27.2.12479018"
       - name: Verify upstream checkout and native submodules
         shell: bash
         run: |
@@ -45,6 +45,77 @@ jobs:
           test -f third_party/Box/Android/src/stable-diffusion.cpp/CMakeLists.txt
           test -f third_party/Box/Android/src/whisper.cpp/CMakeLists.txt
           git -C third_party/Box rev-parse HEAD
+      - name: Apply AGP 9 Kotlin DSL compatibility workaround
+        shell: bash
+        run: |
+          cd third_party/Box/Android/src
+          sed -i 's/^android.newDsl=true$/android.newDsl=false/' gradle.properties
+          grep -qx 'android.newDsl=false' gradle.properties
+          # Current AndroidX dependencies require API 37.2; only compileSdk changes.
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("app/build.gradle.kts")
+          source = path.read_text()
+          old = "compileSdk = 36"
+          new = "compileSdk {\n    version = release(37) {\n      minorApiLevel = 2\n    }\n  }"
+          if source.count(old) != 1:
+              raise SystemExit("Expected exactly one upstream compileSdk = 36 declaration")
+          path.write_text(source.replace(old, new))
+          PY
+      - name: Migrate Kotlin compiler options in all Android modules
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          root = Path("third_party/Box/Android/src")
+          modules = ["app", "smollm", "stablediffusion", "whisper"]
+
+          def remove_block(lines, start):
+              depth = 0
+              opened = False
+              for index in range(start, len(lines)):
+                  line = lines[index]
+                  depth += line.count("{") - line.count("}")
+                  opened = opened or "{" in line
+                  if opened and depth == 0:
+                      return lines[:start] + lines[index + 1:]
+              raise SystemExit(f"Unclosed Kotlin DSL block at line {start + 1}")
+
+          for module in modules:
+              path = root / module / "build.gradle.kts"
+              lines = path.read_text().splitlines()
+              # Remove a previous generated block by its unique marker.
+              marker = "// JARVIS CI Kotlin compiler configuration"
+              if marker in lines:
+                  marker_index = lines.index(marker)
+                  lines = remove_block(lines, marker_index + 1)
+                  lines = lines[:marker_index] + lines[marker_index + 1:]
+              # Remove the legacy block using brace depth, not a fragile regex.
+              legacy = [i for i, line in enumerate(lines) if line.strip().startswith("kotlinOptions") and "{" in line]
+              if len(legacy) > 1:
+                  raise SystemExit(f"{path}: multiple kotlinOptions blocks: {legacy}")
+              if legacy:
+                  lines = remove_block(lines, legacy[0])
+              # Kotlin 2.5.0 removed -Xcontext-receivers; do not re-add it.
+              extra = ""
+              block = [
+                  "",
+                  marker,
+                  "kotlin {",
+                  "  compilerOptions {",
+                  "    jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)",
+              ]
+              if extra:
+                  block.append(extra)
+              block += ["  }", "}"]
+              lines += block
+              path.write_text("\n".join(lines) + "\n")
+              print(f"Migrated {path}; legacy blocks removed: {len(legacy)}")
+          PY
+          for module in app smollm stablediffusion whisper; do
+            grep -n -A5 'compilerOptions' "third_party/Box/Android/src/$module/build.gradle.kts"
+          done
       - name: Build upstream Box debug APK
         shell: bash
         run: |
@@ -56,8 +127,8 @@ jobs:
         run: |
           APK="third_party/Box/Android/src/app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK"
-          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep "package: name=.com.box.gallery."
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$APK"
+          "$ANDROID_HOME/build-tools/37.0.0/aapt" dump badging "$APK" | grep "package: name=.com.box.gallery."
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify "$APK"
       - name: Upload Box companion APK
         uses: actions/upload-artifact@v4
         with:
