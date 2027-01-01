@@ -185,3 +185,18 @@ and committed separately from mission source changes (protected/unrelated
 files excluded), then pushed normally. Push outcome is reported to the user;
 if authentication/network fails the local commit is preserved and the exact
 failure recorded.
+
+### GitHub log upload outcome (observed)
+
+- Initial `git push origin feature/anythingllm-mobile-replacement` was rejected
+  (`fetch first`): remote had 14 newer commits on
+  `origin/feature/anythingllm-mobile-replacement` touching only
+  `.github/workflows/box-companion-apk.yml`.
+- `git fetch origin feature/anythingllm-mobile-replacement` succeeded; normal
+  `git merge --no-edit origin/feature/anythingllm-mobile-replacement` merged
+  cleanly (no rebase, no force-push, protected/unrelated files unstaged).
+- `git push origin feature/anythingllm-mobile-replacement` succeeded:
+  `6d015ec..5e5a5e5  feature/anythingllm-mobile-replacement -> feature/anythingllm-mobile-replacement`,
+  exit 0.
+- Branch: `feature/anythingllm-mobile-replacement`; log commit `b87bde3`,
+  merge/uploaded head `5e5a5e5`.
